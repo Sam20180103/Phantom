@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { usePreferencesStore } from "@/modules/settings/preferences";
 import { KEYRING_SERVICE } from "@/modules/ai/config";
 import { compatKeyringAccount } from "@/modules/ai/lib/keyring";
@@ -45,7 +46,8 @@ function forwardMessage(from: string): string {
  * the button" today.
  */
 export function AgentsPanel({ cwd, onAttachSession }: Props) {
-  const { agents, refresh } = useOrchestrationAgents(cwd);
+  const agentCwd = cwd ?? (isTauri() ? undefined : "");
+  const { agents, refresh } = useOrchestrationAgents(agentCwd);
   const endpoints = usePreferencesStore((s) => s.customEndpoints);
   const [tasks, setTasks] = useState<Record<string, string>>({});
   const [from, setFrom] = useState("");
@@ -63,7 +65,7 @@ export function AgentsPanel({ cwd, onAttachSession }: Props) {
 
   const runOrchestrator = async () => {
     const g = goal.trim();
-    if (!g || !cwd || running) return;
+    if (!g || agentCwd === undefined || running) return;
     setSteps([]);
     setRunning(true);
     try {
@@ -77,7 +79,7 @@ export function AgentsPanel({ cwd, onAttachSession }: Props) {
         : undefined;
       const r = await orchestrate(
         g,
-        cwd,
+        agentCwd,
         (step) => setSteps((s) => [...s, step]),
         brain,
       );
@@ -94,8 +96,8 @@ export function AgentsPanel({ cwd, onAttachSession }: Props) {
   };
 
   const open = async (name: string) => {
-    if (!cwd) return;
-    await ensureAgent(name, 80, 24, cwd);
+    if (agentCwd === undefined) return;
+    await ensureAgent(name, 80, 24, agentCwd);
     onAttachSession(agentSessionName(name));
     refresh();
   };
@@ -179,7 +181,7 @@ export function AgentsPanel({ cwd, onAttachSession }: Props) {
           ) : (
             <button
               type="button"
-              disabled={!goal.trim() || !cwd}
+              disabled={!goal.trim() || agentCwd === undefined}
               onClick={() => void runOrchestrator()}
               className="shrink-0 rounded border border-primary/45 px-2 py-1 font-medium text-foreground hover:bg-primary/10 disabled:opacity-40"
             >

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   Conversation,
   ConversationContent,
@@ -111,7 +111,7 @@ export function RoomPanel({ cwd }: Props) {
   // Polled while the panel is open: agents start and stop, on this machine and
   // on peers, and the dots are how you tell whether a mention will land. A
   // room on a hub lists the hub's agents, so it needs no folder open here.
-  const rosterCwd = cwd ?? (hub ? "" : undefined);
+  const rosterCwd = cwd ?? (hub || !isTauri() ? "" : undefined);
   useEffect(() => {
     if (rosterCwd === undefined) return;
     let last = 0;

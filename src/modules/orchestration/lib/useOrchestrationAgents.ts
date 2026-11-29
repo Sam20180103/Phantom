@@ -15,7 +15,7 @@ export function useOrchestrationAgents(cwd: string | undefined): {
   const [agents, setAgents] = useState<OrchestrationAgent[]>([]);
 
   const refresh = useCallback(() => {
-    if (!cwd) {
+    if (cwd === undefined) {
       setAgents([]);
       return;
     }

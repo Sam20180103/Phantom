@@ -7,7 +7,27 @@
 
 use std::path::Path;
 
+use phantom_core::workspace::{self, WorkspaceEnv, WorkspaceRegistry};
 use serde::{Deserialize, Serialize};
+
+pub(crate) fn workspace_root(
+    cwd: &str,
+    workspace: Option<WorkspaceEnv>,
+    configured: Option<&Path>,
+    registry: &WorkspaceRegistry,
+) -> Result<String, String> {
+    let requested = workspace::authorize(cwd, workspace, registry);
+    let Some(configured) = configured else {
+        return requested;
+    };
+    if requested
+        .as_ref()
+        .is_ok_and(|root| Path::new(root).join(".phantom/agents.yaml").is_file())
+    {
+        return requested;
+    }
+    workspace::authorize(&configured.to_string_lossy(), None, registry)
+}
 
 /// One agent as declared in the config, plus whether it currently has a live
 /// session. `running` is filled in by the caller from the rmux session list.
@@ -61,6 +81,27 @@ pub fn load(root: &Path) -> Result<Vec<AgentDef>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_workspace_recovers_stale_space_without_overriding_project_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let configured = dir.path().join("configured");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(configured.join(".phantom")).unwrap();
+        std::fs::create_dir_all(project.join(".phantom")).unwrap();
+        for root in [&configured, &project] {
+            std::fs::write(root.join(".phantom/agents.yaml"), "agents: {}\n").unwrap();
+        }
+        let registry = WorkspaceRegistry::default();
+        for cwd in [dir.path().join("removed"), dir.path().to_path_buf()] {
+            let root = workspace_root(&cwd.to_string_lossy(), None, Some(&configured), &registry)
+                .unwrap();
+            assert_eq!(Path::new(&root), configured.canonicalize().unwrap());
+        }
+        let root = workspace_root(&project.to_string_lossy(), None, Some(&configured), &registry)
+            .unwrap();
+        assert_eq!(Path::new(&root), project.canonicalize().unwrap());
+    }
 
     #[test]
     fn missing_file_is_empty_not_error() {

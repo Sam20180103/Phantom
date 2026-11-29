@@ -427,6 +427,10 @@ impl Connection {
             },
             "agent_open" => match parse::<AgentOpenArgs>(args) {
                 Ok(a) => {
+                    let cwd = match self.agent_launch_cwd(a.cwd) {
+                        Ok(cwd) => cwd,
+                        Err(err) => return Some(Err(err)),
+                    };
                     let id = self.pty_stream.next_id();
                     let sink = match self.pty_sink(id, None) {
                         Ok(sink) => sink,
@@ -434,7 +438,7 @@ impl Connection {
                     };
                     self.rmux
                         .open_agent(id, &self.registry, crate::rmux_pty::OpenAgent {
-                            name: a.name, cols: a.cols, rows: a.rows, cwd: a.cwd,
+                            name: a.name, cols: a.cols, rows: a.rows, cwd,
                         }, sink)
                         .await
                         .inspect_err(|_| self.pty_stream.close(id))
@@ -443,11 +447,14 @@ impl Connection {
                 Err(e) => Err(e),
             },
             "agent_ensure" => match parse::<AgentEnsureArgs>(args) {
-                Ok(a) => self
-                    .rmux
-                    .ensure_agent_session(&a.name, &self.registry, a.cols, a.rows, a.cwd)
-                    .await
-                    .map(|session| serde_json::json!({ "session": session })),
+                Ok(a) => match self.agent_launch_cwd(a.cwd) {
+                    Ok(cwd) => self
+                        .rmux
+                        .ensure_agent_session(&a.name, &self.registry, a.cols, a.rows, cwd)
+                        .await
+                        .map(|session| serde_json::json!({ "session": session })),
+                    Err(err) => Err(err),
+                },
                 Err(e) => Err(e),
             },
             "agent_dispatch" => match parse::<AgentDispatchArgs>(args) {
@@ -470,6 +477,22 @@ impl Connection {
         })
     }
 
+    fn agent_workspace(&self, cwd: &str, workspace: Option<WorkspaceEnv>) -> Result<String, String> {
+        crate::agents::workspace_root(
+            cwd,
+            workspace,
+            self.app.config.room.workspace.as_deref(),
+            &self.registry,
+        )
+    }
+
+    fn agent_launch_cwd(&self, cwd: Option<String>) -> Result<Option<String>, String> {
+        if self.app.config.room.workspace.is_none() {
+            return Ok(cwd);
+        }
+        self.agent_workspace(cwd.as_deref().unwrap_or_default(), None).map(Some)
+    }
+
     /// Reads `.phantom/agents.yaml` from the (authorized) workspace and marks
     /// each agent whose `phantom-agent-<name>` session is currently live.
     pub(crate) async fn agent_list(
@@ -477,7 +500,7 @@ impl Connection {
         cwd: String,
         workspace: Option<WorkspaceEnv>,
     ) -> Result<serde_json::Value, String> {
-        let root = phantom_core::workspace::authorize(&cwd, workspace, &self.registry)?;
+        let root = self.agent_workspace(&cwd, workspace)?;
         let mut agents = crate::agents::load(std::path::Path::new(&root))?;
         let live: std::collections::HashSet<String> = self
             .rmux
@@ -549,7 +572,7 @@ impl Connection {
             key_service,
             key_account,
         } = args;
-        let root = phantom_core::workspace::authorize(&cwd, workspace, &self.registry)?;
+        let root = self.agent_workspace(&cwd, workspace)?;
         let root_path = std::path::Path::new(&root);
 
         // Prefer the brain the frontend passed from the Models panel (set once),
