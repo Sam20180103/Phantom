@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_TTL_SECS: u64 = 300;
@@ -104,8 +104,80 @@ pub struct ScheduleRecommendation {
     pub reassign_allowed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recovery_conditions: Vec<String>,
     pub candidates: Vec<ScheduleCandidate>,
     pub excluded: Vec<ExcludedCandidate>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskWorkload {
+    ReadOnly,
+    #[default]
+    Write,
+    HeavyBuild,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputeTier {
+    Low,
+    #[default]
+    Standard,
+    High,
+}
+
+/// Optional execution metadata for a candidate principal used by context-aware scheduling.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CandidateProfile {
+    pub principal_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_project_id: Option<String>,
+    #[serde(default)]
+    pub allowed_projects: BTreeSet<String>,
+    #[serde(default)]
+    pub roles: BTreeSet<String>,
+    #[serde(default)]
+    pub capabilities: BTreeSet<String>,
+    #[serde(default)]
+    pub can_execute: bool,
+    #[serde(default)]
+    pub read_only_only: bool,
+    #[serde(default)]
+    pub compute_tier: ComputeTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_load_pct: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_memory_mb: Option<u64>,
+}
+
+/// Task-level scheduling requirements (project binding, role, capabilities, workload).
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TaskScheduleContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_role: Option<String>,
+    #[serde(default)]
+    pub required_capabilities: BTreeSet<String>,
+    #[serde(default)]
+    pub workload: TaskWorkload,
+    #[serde(default)]
+    pub verifier_conflict_ids: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ScheduleContextRequest<'a> {
+    pub task_id: &'a str,
+    pub stage: &'a str,
+    pub delivery_state: &'a str,
+    pub current_assignee: &'a str,
+    pub verifier: Option<&'a str>,
+    pub participants: &'a BTreeSet<String>,
+    pub context: &'a TaskScheduleContext,
+    pub profiles: &'a [CandidateProfile],
 }
 
 pub fn now_unix_secs() -> i64 {
@@ -311,6 +383,61 @@ pub fn evaluate_telemetry(report: &TelemetryReport, now_secs: i64) -> EvaluatedT
     }
 }
 
+pub(crate) fn reassignment_guard(
+    stage: &str,
+    delivery_state: &str,
+) -> (bool, Option<String>, Vec<String>) {
+    if stage == "done" || stage == "cancelled" {
+        return (
+            false,
+            Some("closed".to_string()),
+            vec!["task_closed: open a follow-up task instead of reassigning".into()],
+        );
+    }
+    if stage == "in_progress" {
+        return (
+            false,
+            Some("task_already_started".to_string()),
+            vec![
+                "confirm_stop_or_handoff: wait for current executor to finish or explicitly cancel"
+                    .into(),
+                "cancel_and_reopen: cancel the started task before dispatching to another node"
+                    .into(),
+            ],
+        );
+    }
+    if stage == "in_review" {
+        return (
+            false,
+            Some("task_in_review".to_string()),
+            vec![
+                "await_verifier_verdict: wait for verifier accept/return decision".into(),
+                "cancel_and_reopen: or cancel and create a replacement task if superseded".into(),
+            ],
+        );
+    }
+    if delivery_state == "unknown" {
+        return (
+            false,
+            Some("reconcile_required".to_string()),
+            vec![
+                "run_delivery_reconcile: verify whether previous recipient already received the task".into(),
+                "record_receipt_or_cancel: wait for acked/injected evidence or cancel before creating a new task".into(),
+            ],
+        );
+    }
+    if delivery_state != "registered" || stage != "open" {
+        return (
+            false,
+            Some("reconcile_required".to_string()),
+            vec![
+                "confirm_recipient_status: delivery has progressed past registered; reconcile or cancel before reassigning".into(),
+            ],
+        );
+    }
+    (true, None, Vec::new())
+}
+
 /// Computes lead-confirmed reassignment recommendations without ever mutating task state.
 pub fn recommend_assignee(
     task_id: &str,
@@ -321,13 +448,8 @@ pub fn recommend_assignee(
     _participants: &BTreeSet<String>,
     telemetry: &[EvaluatedTelemetry],
 ) -> ScheduleRecommendation {
-    let (reassign_allowed, blocked_reason) = if stage == "done" || stage == "cancelled" {
-        (false, Some("closed".to_string()))
-    } else if delivery_state != "registered" || stage != "open" {
-        (false, Some("reconcile_required".to_string()))
-    } else {
-        (true, None)
-    };
+    let (reassign_allowed, blocked_reason, recovery_conditions) =
+        reassignment_guard(stage, delivery_state);
 
     let mut scored: Vec<(u8, u32, u8, &EvaluatedTelemetry, String)> = Vec::new();
     let mut excluded = Vec::new();
@@ -391,15 +513,7 @@ pub fn recommend_assignee(
             continue;
         }
 
-        let (tier, reason) = match (entry.availability, entry.quota) {
-            (Availability::Online, QuotaStatus::Available) => (0, "online with available quota"),
-            (Availability::Online, QuotaStatus::Low) => (1, "online with low quota"),
-            (Availability::Online, QuotaStatus::Unknown) => (2, "online (quota unknown)"),
-            (Availability::Busy, QuotaStatus::Available) => (3, "busy with available quota"),
-            (Availability::Busy, _) => (4, "busy"),
-            (Availability::WaitingConfirmation, _) => (5, "waiting confirmation"),
-            _ => (6, "limited availability"),
-        };
+        let (tier, reason) = availability_quota_tier(entry.availability, entry.quota);
         let remaining_inv = 100_u8.saturating_sub(entry.remaining_pct.unwrap_or(50));
         scored.push((tier, entry.active_tasks, remaining_inv, entry, reason.into()));
     }
@@ -433,6 +547,267 @@ pub fn recommend_assignee(
         current_assignee: current_assignee.to_string(),
         reassign_allowed,
         blocked_reason,
+        recovery_conditions,
+        candidates,
+        excluded,
+    }
+}
+
+fn availability_quota_tier(availability: Availability, quota: QuotaStatus) -> (u8, &'static str) {
+    match (availability, quota) {
+        (Availability::Online, QuotaStatus::Available) => (0, "online with available quota"),
+        (Availability::Online, QuotaStatus::Low) => (1, "online with low quota"),
+        (Availability::Online, QuotaStatus::Unknown) => (2, "online (quota unknown)"),
+        (Availability::Busy, QuotaStatus::Available) => (3, "busy with available quota"),
+        (Availability::Busy, _) => (4, "busy"),
+        (Availability::WaitingConfirmation, _) => (5, "waiting confirmation"),
+        _ => (6, "limited availability"),
+    }
+}
+
+fn normalize_tag(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
+}
+
+fn profile_has_tag(set: &BTreeSet<String>, expected: &str) -> bool {
+    let want = normalize_tag(expected);
+    set.iter().any(|item| normalize_tag(item) == want)
+}
+
+fn effective_compute_tier(profile: Option<&CandidateProfile>) -> ComputeTier {
+    match profile {
+        None => ComputeTier::Standard,
+        Some(p) => {
+            if p.compute_tier == ComputeTier::Low || p.free_memory_mb.is_some_and(|mb| mb < 4096) {
+                ComputeTier::Low
+            } else {
+                p.compute_tier
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct CandidateRankKey {
+    avail_tier: u8,
+    overloaded_penalty: u8,
+    compute_penalty: u8,
+    load_bucket: u8,
+    active_tasks: u32,
+    project_affinity: u8,
+    remaining_inv: u8,
+    principal_id: String,
+}
+
+/// Context-aware scheduler reusing `recommend_assignee` while applying project bindings,
+/// roles, execution capabilities, verifier conflicts, and device compute/load preferences.
+pub fn recommend_assignee_with_context(
+    req: &ScheduleContextRequest<'_>,
+    telemetry: &[EvaluatedTelemetry],
+) -> ScheduleRecommendation {
+    let base = recommend_assignee(
+        req.task_id,
+        req.stage,
+        req.delivery_state,
+        req.current_assignee,
+        req.verifier,
+        req.participants,
+        telemetry,
+    );
+
+    let profile_by_id: BTreeMap<&str, &CandidateProfile> = req
+        .profiles
+        .iter()
+        .map(|p| (p.principal_id.as_str(), p))
+        .collect();
+
+    let mut excluded = base.excluded;
+    let mut scored: Vec<(CandidateRankKey, ScheduleCandidate)> = Vec::new();
+    let req_project = req.context.project_id.as_deref().filter(|s| !s.is_empty());
+    let req_role = req
+        .context
+        .required_role
+        .as_deref()
+        .map(normalize_tag)
+        .filter(|s| !s.is_empty());
+
+    for mut cand in base.candidates {
+        let profile = profile_by_id.get(cand.principal_id.as_str()).copied();
+
+        if req
+            .context
+            .verifier_conflict_ids
+            .contains(&cand.principal_id)
+            || (req_role.as_deref() == Some("verifier")
+                && req.participants.contains(&cand.principal_id))
+        {
+            excluded.push(ExcludedCandidate {
+                principal_id: cand.principal_id,
+                peer: cand.peer,
+                reason: "verifier_conflict".into(),
+                availability: cand.availability,
+                quota: cand.quota,
+                stale: cand.stale,
+            });
+            continue;
+        }
+
+        if let Some(p) = profile {
+            if !p.can_execute {
+                excluded.push(ExcludedCandidate {
+                    principal_id: cand.principal_id,
+                    peer: cand.peer,
+                    reason: "unauthorized".into(),
+                    availability: cand.availability,
+                    quota: cand.quota,
+                    stale: cand.stale,
+                });
+                continue;
+            }
+            if p.read_only_only && req.context.workload != TaskWorkload::ReadOnly {
+                excluded.push(ExcludedCandidate {
+                    principal_id: cand.principal_id,
+                    peer: cand.peer,
+                    reason: "read_only_restricted".into(),
+                    availability: cand.availability,
+                    quota: cand.quota,
+                    stale: cand.stale,
+                });
+                continue;
+            }
+            if let Some(excl) = p.exclusive_project_id.as_deref() {
+                if excl.is_empty() || req_project != Some(excl) {
+                    excluded.push(ExcludedCandidate {
+                        principal_id: cand.principal_id,
+                        peer: cand.peer,
+                        reason: "cross_project_exclusive".into(),
+                        availability: cand.availability,
+                        quota: cand.quota,
+                        stale: cand.stale,
+                    });
+                    continue;
+                }
+            }
+            if !p.allowed_projects.is_empty() {
+                let bound = req_project.is_some_and(|proj| p.allowed_projects.contains(proj));
+                if !bound {
+                    excluded.push(ExcludedCandidate {
+                        principal_id: cand.principal_id,
+                        peer: cand.peer,
+                        reason: "project_not_bound".into(),
+                        availability: cand.availability,
+                        quota: cand.quota,
+                        stale: cand.stale,
+                    });
+                    continue;
+                }
+            }
+            if let Some(role) = req_role.as_deref() {
+                if !profile_has_tag(&p.roles, role) {
+                    excluded.push(ExcludedCandidate {
+                        principal_id: cand.principal_id,
+                        peer: cand.peer,
+                        reason: "role_mismatch".into(),
+                        availability: cand.availability,
+                        quota: cand.quota,
+                        stale: cand.stale,
+                    });
+                    continue;
+                }
+            }
+            if req
+                .context
+                .required_capabilities
+                .iter()
+                .any(|cap| !profile_has_tag(&p.capabilities, cap))
+            {
+                excluded.push(ExcludedCandidate {
+                    principal_id: cand.principal_id,
+                    peer: cand.peer,
+                    reason: "missing_capability".into(),
+                    availability: cand.availability,
+                    quota: cand.quota,
+                    stale: cand.stale,
+                });
+                continue;
+            }
+        } else {
+            excluded.push(ExcludedCandidate {
+                principal_id: cand.principal_id,
+                peer: cand.peer,
+                reason: "missing_profile_capabilities".into(),
+                availability: cand.availability,
+                quota: cand.quota,
+                stale: cand.stale,
+            });
+            continue;
+        }
+
+        let (avail_tier, base_reason) = availability_quota_tier(cand.availability, cand.quota);
+        let cpu_load = profile.and_then(|p| p.cpu_load_pct).unwrap_or(50).min(100);
+        let overloaded_penalty = u8::from(cpu_load >= 90);
+        let load_bucket = cpu_load / 20;
+        let tier = effective_compute_tier(profile);
+        let (compute_penalty, tier_note) = match (req.context.workload, tier) {
+            (TaskWorkload::ReadOnly, ComputeTier::Low) => {
+                (0, "low-compute preferred for read-only")
+            }
+            (TaskWorkload::ReadOnly, ComputeTier::Standard) => (1, "standard compute"),
+            (TaskWorkload::ReadOnly, ComputeTier::High) => (2, "high compute reserved for builds"),
+            (TaskWorkload::Write, ComputeTier::High) => (0, "high compute"),
+            (TaskWorkload::Write, ComputeTier::Standard) => (1, "standard compute"),
+            (TaskWorkload::Write, ComputeTier::Low) => (3, "low-compute fallback"),
+            (TaskWorkload::HeavyBuild, ComputeTier::High) => {
+                (0, "high compute preferred for build")
+            }
+            (TaskWorkload::HeavyBuild, ComputeTier::Standard) => (1, "standard compute"),
+            (TaskWorkload::HeavyBuild, ComputeTier::Low) => (4, "low-compute fallback for build"),
+        };
+        let project_affinity = match (
+            req_project,
+            profile.and_then(|p| p.exclusive_project_id.as_deref()),
+        ) {
+            (Some(want), Some(excl)) if want == excl => 0,
+            _ => 1,
+        };
+        let remaining_inv = 100_u8.saturating_sub(cand.remaining_pct.unwrap_or(50));
+        cand.reason = if overloaded_penalty > 0 {
+            format!("{base_reason}; {tier_note}; high load ({cpu_load}%)")
+        } else {
+            format!("{base_reason}; {tier_note}")
+        };
+
+        let key = CandidateRankKey {
+            avail_tier,
+            overloaded_penalty,
+            compute_penalty,
+            load_bucket,
+            active_tasks: cand.active_tasks,
+            project_affinity,
+            remaining_inv,
+            principal_id: cand.principal_id.clone(),
+        };
+        scored.push((key, cand));
+    }
+
+    scored.sort_by(|a, b| a.0.cmp(&b.0));
+    excluded.sort_by(|a, b| a.principal_id.cmp(&b.principal_id));
+
+    let candidates = scored
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (_, mut cand))| {
+            cand.rank = (idx + 1) as u32;
+            cand
+        })
+        .collect();
+
+    ScheduleRecommendation {
+        task_id: base.task_id,
+        current_assignee: base.current_assignee,
+        reassign_allowed: base.reassign_allowed,
+        blocked_reason: base.blocked_reason,
+        recovery_conditions: base.recovery_conditions,
         candidates,
         excluded,
     }
@@ -589,7 +964,7 @@ mod tests {
             .iter()
             .any(|e| e.principal_id == "stale/agy" && e.reason == "stale_or_unknown"));
 
-        // Unreconciled delivery (unknown / injected) forbids reassignment!
+        // Unreconciled delivery (unknown / injected) forbids reassignment with recovery conditions!
         let locked = recommend_assignee(
             "RV2-06",
             "open",
@@ -601,5 +976,238 @@ mod tests {
         );
         assert!(!locked.reassign_allowed);
         assert_eq!(locked.blocked_reason.as_deref(), Some("reconcile_required"));
+        assert!(locked
+            .recovery_conditions
+            .iter()
+            .any(|c| c.contains("run_delivery_reconcile")));
+
+        // Started task forbids blind reassignment and states clear reason + recovery conditions.
+        let started = recommend_assignee(
+            "RV2-06",
+            "in_progress",
+            "acked",
+            "node10/codex",
+            Some("mbp32G/agy"),
+            &BTreeSet::new(),
+            &records,
+        );
+        assert!(!started.reassign_allowed);
+        assert_eq!(
+            started.blocked_reason.as_deref(),
+            Some("task_already_started")
+        );
+        assert!(started
+            .recovery_conditions
+            .iter()
+            .any(|c| c.contains("cancel_and_reopen")));
+    }
+
+    #[test]
+    fn context_scheduler_filters_project_auth_conflicts_and_prefers_low_compute_for_read_only() {
+        let now = parse_rfc3339_secs("2026-12-29T05:01:00Z").unwrap();
+        let telemetry = vec![
+            evaluate_telemetry(
+                &sample(
+                    "low-ro/agy",
+                    "node3",
+                    Availability::Online,
+                    QuotaStatus::Available,
+                    Some(75),
+                    "2026-12-29T05:00:00Z",
+                ),
+                now,
+            ),
+            evaluate_telemetry(
+                &sample(
+                    "high-build/agy",
+                    "mbp32G",
+                    Availability::Online,
+                    QuotaStatus::Available,
+                    Some(95),
+                    "2026-12-29T05:00:00Z",
+                ),
+                now,
+            ),
+            evaluate_telemetry(
+                &sample(
+                    "offline/agy",
+                    "off",
+                    Availability::Offline,
+                    QuotaStatus::Available,
+                    Some(99),
+                    "2026-12-29T05:00:00Z",
+                ),
+                now,
+            ),
+            evaluate_telemetry(
+                &sample(
+                    "unauth/agy",
+                    "unauth",
+                    Availability::Online,
+                    QuotaStatus::Available,
+                    Some(99),
+                    "2026-12-29T05:00:00Z",
+                ),
+                now,
+            ),
+            evaluate_telemetry(
+                &sample(
+                    "other-proj/agy",
+                    "other",
+                    Availability::Online,
+                    QuotaStatus::Available,
+                    Some(99),
+                    "2026-12-29T05:00:00Z",
+                ),
+                now,
+            ),
+            evaluate_telemetry(
+                &sample(
+                    "conflict-qa/agy",
+                    "qa",
+                    Availability::Online,
+                    QuotaStatus::Available,
+                    Some(99),
+                    "2026-12-29T05:00:00Z",
+                ),
+                now,
+            ),
+            evaluate_telemetry(
+                &sample(
+                    "stale/agy",
+                    "stale",
+                    Availability::Online,
+                    QuotaStatus::Available,
+                    Some(99),
+                    "2026-12-29T04:00:00Z",
+                ),
+                now,
+            ),
+        ];
+
+        let profiles = vec![
+            CandidateProfile {
+                principal_id: "low-ro/agy".into(),
+                allowed_projects: BTreeSet::from(["phantom".into()]),
+                roles: BTreeSet::from(["reviewer".into(), "developer".into()]),
+                capabilities: BTreeSet::from(["git".into()]),
+                can_execute: true,
+                read_only_only: false,
+                compute_tier: ComputeTier::Low,
+                cpu_load_pct: Some(25),
+                free_memory_mb: Some(2048),
+                ..Default::default()
+            },
+            CandidateProfile {
+                principal_id: "high-build/agy".into(),
+                allowed_projects: BTreeSet::from(["phantom".into()]),
+                roles: BTreeSet::from(["reviewer".into(), "developer".into()]),
+                capabilities: BTreeSet::from(["git".into(), "cargo".into()]),
+                can_execute: true,
+                read_only_only: false,
+                compute_tier: ComputeTier::High,
+                cpu_load_pct: Some(15),
+                free_memory_mb: Some(24576),
+                ..Default::default()
+            },
+            CandidateProfile {
+                principal_id: "unauth/agy".into(),
+                can_execute: false,
+                roles: BTreeSet::from(["reviewer".into()]),
+                ..Default::default()
+            },
+            CandidateProfile {
+                principal_id: "other-proj/agy".into(),
+                exclusive_project_id: Some("integrated-talent".into()),
+                roles: BTreeSet::from(["reviewer".into(), "developer".into()]),
+                capabilities: BTreeSet::from(["git".into()]),
+                can_execute: true,
+                ..Default::default()
+            },
+            CandidateProfile {
+                principal_id: "conflict-qa/agy".into(),
+                allowed_projects: BTreeSet::from(["phantom".into()]),
+                roles: BTreeSet::from(["reviewer".into()]),
+                capabilities: BTreeSet::from(["git".into()]),
+                can_execute: true,
+                ..Default::default()
+            },
+        ];
+
+        // Read-only task prefers low-compute node over high-compute node.
+        let ro_ctx = TaskScheduleContext {
+            project_id: Some("phantom".into()),
+            required_role: Some("reviewer".into()),
+            required_capabilities: BTreeSet::from(["git".into()]),
+            workload: TaskWorkload::ReadOnly,
+            verifier_conflict_ids: BTreeSet::from(["conflict-qa/agy".into()]),
+        };
+        let ro_rec = recommend_assignee_with_context(
+            &ScheduleContextRequest {
+                task_id: "RV21-QA",
+                stage: "open",
+                delivery_state: "registered",
+                current_assignee: "current/agy",
+                verifier: Some("admin"),
+                participants: &BTreeSet::new(),
+                context: &ro_ctx,
+                profiles: &profiles,
+            },
+            &telemetry,
+        );
+        assert!(ro_rec.reassign_allowed);
+        assert_eq!(ro_rec.candidates.len(), 2);
+        assert_eq!(ro_rec.candidates[0].principal_id, "low-ro/agy");
+        assert_eq!(ro_rec.candidates[1].principal_id, "high-build/agy");
+        assert!(ro_rec
+            .excluded
+            .iter()
+            .any(|e| e.principal_id == "offline/agy" && e.reason == "offline"));
+        assert!(ro_rec
+            .excluded
+            .iter()
+            .any(|e| e.principal_id == "unauth/agy" && e.reason == "unauthorized"));
+        assert!(ro_rec
+            .excluded
+            .iter()
+            .any(|e| e.principal_id == "other-proj/agy" && e.reason == "cross_project_exclusive"));
+        assert!(ro_rec
+            .excluded
+            .iter()
+            .any(|e| e.principal_id == "conflict-qa/agy" && e.reason == "verifier_conflict"));
+        assert!(ro_rec.excluded.iter().any(|e| {
+            e.principal_id == "stale/agy"
+                && e.stale
+                && e.availability == Availability::Unknown
+                && e.quota == QuotaStatus::Unknown
+        }));
+
+        // Heavy build task prefers high-compute node and filters missing capability.
+        let build_ctx = TaskScheduleContext {
+            project_id: Some("phantom".into()),
+            required_role: Some("developer".into()),
+            required_capabilities: BTreeSet::from(["git".into(), "cargo".into()]),
+            workload: TaskWorkload::HeavyBuild,
+            verifier_conflict_ids: BTreeSet::new(),
+        };
+        let build_rec = recommend_assignee_with_context(
+            &ScheduleContextRequest {
+                task_id: "RV21-HUB",
+                stage: "open",
+                delivery_state: "registered",
+                current_assignee: "current/agy",
+                verifier: Some("admin"),
+                participants: &BTreeSet::new(),
+                context: &build_ctx,
+                profiles: &profiles,
+            },
+            &telemetry,
+        );
+        assert_eq!(build_rec.candidates.len(), 1);
+        assert_eq!(build_rec.candidates[0].principal_id, "high-build/agy");
+        assert!(build_rec
+            .excluded
+            .iter()
+            .any(|e| e.principal_id == "low-ro/agy" && e.reason == "missing_capability"));
     }
 }

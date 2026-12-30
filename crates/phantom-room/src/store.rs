@@ -561,6 +561,13 @@ fn apply_context_changed(
             return Err("forbidden");
         }
 
+        // A fast sender clock must not extend freshness beyond a TTL from receipt.
+        if let Some(observed) = schedule::parse_rfc3339_secs(&report.observed_at) {
+            check(observed <= now_secs.saturating_add(300), "invalid")?;
+            if observed > now_secs {
+                report.observed_at = schedule::format_unix_rfc3339(now_secs);
+            }
+        }
         let prior: Option<TelemetryReport> = db(self
             .db
             .query_row(
@@ -580,6 +587,8 @@ fn apply_context_changed(
                     report.remaining_pct = prev.remaining_pct;
                     report.reset_at = prev.reset_at;
                     report.source = prev.source;
+                    report.observed_at = prev.observed_at;
+                    report.ttl_secs = prev.ttl_secs;
                     if eval_prev.availability == Availability::QuotaExhausted
                         && report.availability != Availability::Offline
                     {
@@ -638,15 +647,11 @@ fn apply_context_changed(
         Ok(out)
     }
 
-    pub fn recommend_schedule(
+    fn merged_telemetry(
         &self,
-        p: &Principal,
-        task_id: &str,
         extra_telemetry: &[EvaluatedTelemetry],
         now_secs: i64,
-    ) -> Result<ScheduleRecommendation> {
-        let task = load(&self.db, task_id)?;
-        check(task.version > 0 && task.can_read(p), "forbidden")?;
+    ) -> Result<Vec<EvaluatedTelemetry>> {
         let active_counts = self.active_task_counts()?;
         let mut merged: BTreeMap<String, EvaluatedTelemetry> = self
             .list_telemetry(now_secs)?
@@ -677,7 +682,19 @@ fn apply_context_changed(
                 }
             }
         }
-        let telemetry: Vec<EvaluatedTelemetry> = merged.into_values().collect();
+        Ok(merged.into_values().collect())
+    }
+
+    pub fn recommend_schedule(
+        &self,
+        p: &Principal,
+        task_id: &str,
+        extra_telemetry: &[EvaluatedTelemetry],
+        now_secs: i64,
+    ) -> Result<ScheduleRecommendation> {
+        let task = load(&self.db, task_id)?;
+        check(task.version > 0 && task.can_read(p), "forbidden")?;
+        let telemetry = self.merged_telemetry(extra_telemetry, now_secs)?;
         Ok(schedule::recommend_assignee(
             task_id,
             &task.stage,
@@ -687,6 +704,64 @@ fn apply_context_changed(
             &task.participants,
             &telemetry,
         ))
+    }
+
+    pub(crate) fn recommend_profiled(
+        &self,
+        p: &Principal,
+        task_id: &str,
+        profiles: &[schedule::CandidateProfile],
+        extra: &[EvaluatedTelemetry],
+        now: i64,
+    ) -> Result<ScheduleRecommendation> {
+        if profiles.is_empty() {
+            return self.recommend_schedule(p, task_id, extra, now);
+        }
+        let task = load(&self.db, task_id)?;
+        check(task.version > 0 && task.can_read(p), "forbidden")?;
+        let mut context: schedule::TaskScheduleContext = match task.spec.get("schedule") {
+            Some(raw) => serde_json::from_value(raw.clone()).map_err(|_| "invalid")?,
+            None => Default::default(),
+        };
+        context.project_id = Some(field(&task.spec, "workspace_id")?.to_owned());
+        self.recommend_schedule_with_context(p, task_id, &context, profiles, extra, now)
+    }
+
+    /// Context-aware schedule recommendation combining stored telemetry with project bindings,
+    /// roles, capabilities, and device compute/load metadata while keeping `recommend_schedule` intact.
+    pub fn recommend_schedule_with_context(
+        &self,
+        p: &Principal,
+        task_id: &str,
+        context: &schedule::TaskScheduleContext,
+        profiles: &[schedule::CandidateProfile],
+        extra_telemetry: &[EvaluatedTelemetry],
+        now_secs: i64,
+    ) -> Result<ScheduleRecommendation> {
+        let task = load(&self.db, task_id)?;
+        check(task.version > 0 && task.can_read(p), "forbidden")?;
+        let telemetry = self.merged_telemetry(extra_telemetry, now_secs)?;
+        let mut rec = schedule::recommend_assignee_with_context(
+            &schedule::ScheduleContextRequest {
+                task_id,
+                stage: &task.stage,
+                delivery_state: &task.delivery,
+                current_assignee: task.owner(),
+                verifier: task.spec["verifier"].as_str(),
+                participants: &task.participants,
+                context,
+                profiles,
+            },
+            &telemetry,
+        );
+        if task.paused && rec.reassign_allowed {
+            rec.reassign_allowed = false;
+            rec.blocked_reason = Some("task_paused".into());
+            rec.recovery_conditions.push(
+                "review_context_diff_and_resume: resolve invalidated decisions and run task.resume before reassigning".into(),
+            );
+        }
+        Ok(rec)
     }
 
     pub fn sync(&self, p: &Principal, after: u64) -> Result<(Vec<V>, u64)> {
@@ -1190,6 +1265,13 @@ mod tests {
             ttl_secs: 300,
             active_tasks: 0,
         };
+        let mut fast = report_b1.clone();
+        fast.observed_at = schedule::format_unix_rfc3339(now + 299);
+        let received = h.report_telemetry(&bot1, fast.clone(), now).unwrap();
+        assert_eq!(received.observed_at, schedule::format_unix_rfc3339(now));
+        assert!(h.list_telemetry(now + 301).unwrap()[0].stale);
+        fast.observed_at = schedule::format_unix_rfc3339(now + 301);
+        assert_eq!(h.report_telemetry(&bot1, fast, now), Err("invalid"));
         // bot2 cannot spoof bot1's telemetry!
         assert_eq!(h.report_telemetry(&bot2, report_b1.clone(), now), Err("forbidden"));
         assert!(h.report_telemetry(&bot1, report_b1, now).is_ok());
@@ -1223,6 +1305,7 @@ mod tests {
         let merged = h.report_telemetry(&alice, roster_ping, now).unwrap();
         assert_eq!(merged.quota, QuotaStatus::Available);
         assert_eq!(merged.remaining_pct, Some(88));
+        assert_eq!(merged.observed_at, "2026-12-29T05:00:00Z");
 
         assert_eq!(
             h.write(
@@ -1242,6 +1325,101 @@ mod tests {
         assert!(rec.reassign_allowed);
         assert_eq!(rec.candidates.len(), 1);
         assert_eq!(rec.candidates[0].principal_id, "oraclevm/agy");
+
+        // Context-aware Hub scheduling preserves existing telemetry merge and blocks started/uncertain tasks.
+        let low_node = TelemetryReport {
+            principal_id: "node3/agy".into(),
+            peer: "node3".into(),
+            availability: Availability::Online,
+            quota: QuotaStatus::Available,
+            remaining_pct: Some(70),
+            reset_at: None,
+            source: "self_report".into(),
+            observed_at: "2026-12-29T05:00:00Z".into(),
+            ttl_secs: 300,
+            active_tasks: 0,
+        };
+        h.report_telemetry(&alice, low_node, now).unwrap();
+
+        let profiles = vec![
+            schedule::CandidateProfile {
+                principal_id: "oraclevm/agy".into(),
+                allowed_projects: BTreeSet::from(["phantom".into()]),
+                roles: BTreeSet::from(["reviewer".into(), "developer".into()]),
+                compute_tier: schedule::ComputeTier::High,
+                can_execute: true,
+                cpu_load_pct: Some(20),
+                free_memory_mb: Some(16384),
+                ..Default::default()
+            },
+            schedule::CandidateProfile {
+                principal_id: "node3/agy".into(),
+                allowed_projects: BTreeSet::from(["phantom".into()]),
+                roles: BTreeSet::from(["reviewer".into()]),
+                compute_tier: schedule::ComputeTier::Low,
+                can_execute: true,
+                cpu_load_pct: Some(25),
+                free_memory_mb: Some(2048),
+                ..Default::default()
+            },
+        ];
+        let restricted = h
+            .recommend_profiled(&alice, "T-SCHED", &profiles, &[], now)
+            .unwrap();
+        assert!(restricted.candidates.is_empty());
+        assert!(restricted
+            .excluded
+            .iter()
+            .any(|x| x.reason == "project_not_bound"));
+        let ro_ctx = schedule::TaskScheduleContext {
+            project_id: Some("phantom".into()),
+            required_role: Some("reviewer".into()),
+            workload: schedule::TaskWorkload::ReadOnly,
+            ..Default::default()
+        };
+        let ro_rec = h
+            .recommend_schedule_with_context(&alice, "T-SCHED", &ro_ctx, &profiles, &[], now)
+            .unwrap();
+        assert!(ro_rec.reassign_allowed);
+        assert_eq!(ro_rec.candidates[0].principal_id, "node3/agy");
+        assert_eq!(ro_rec.candidates[1].principal_id, "oraclevm/agy");
+
+        // Once started, Hub blocks blind reassignment and provides recovery conditions.
+        let exec = Principal {
+            principal_id: "node10/codex".into(),
+            kind: Kind::Agent,
+            scopes: vec![Scope::Chat, Scope::Write],
+        };
+        let pending = h.pending(&exec).unwrap();
+        let did = pending[0]["delivery_id"].as_str().unwrap().to_owned();
+        for (eid, kind, data) in [
+            ("ps1", "peer_stored", json!({})),
+            ("ii1", "injection_intent", json!({})),
+            ("in1", "injected", json!({})),
+            ("ak1", "acked", json!({})),
+            ("st1", "started", json!({"context":"wt-1"})),
+        ] {
+            assert_eq!(
+                h.write(
+                    &exec,
+                    &json!({
+                        "v":2,"room_id":"main","task_id":"T-SCHED","kind":kind,
+                        "event_id":eid,"delivery_id":did,"attempt":1,"recipient":"node10/codex","data":data
+                    }),
+                    true
+                )["result"],
+                "ok"
+            );
+        }
+        let started_rec = h
+            .recommend_schedule_with_context(&alice, "T-SCHED", &ro_ctx, &profiles, &[], now)
+            .unwrap();
+        assert!(!started_rec.reassign_allowed);
+        assert_eq!(
+            started_rec.blocked_reason.as_deref(),
+            Some("task_already_started")
+        );
+        assert!(!started_rec.recovery_conditions.is_empty());
     }
 
     #[test]
@@ -1260,6 +1438,12 @@ mod tests {
         qa.kind = Kind::Human;
         assert!(task.can_read(&qa));
         assert!(task.authorize(&qa, "task.verify", false).is_ok());
+        // Non-admin verifier cannot cancel tasks created by someone else.
+        assert_eq!(task.authorize(&qa, "task.cancel", false), Err("forbidden"));
+        // Human admin verifier retains management override on coordinator-created tasks.
+        qa.scopes.extend([Scope::Write, Scope::Approve]);
+        assert!(task.authorize(&qa, "task.cancel", false).is_ok());
+        assert!(task.authorize(&qa, "task.reassign", false).is_ok());
     }
 
     #[test]

@@ -1,0 +1,52 @@
+# 非活动模板。仅 Hub 管理员可在可信配置中启用。时间为 Unix 毫秒，最长 24 小时。
+# 任务基线 8ab634b4。各任务使用独立工作树。禁止修改运行中的授权和数据。
+room:
+  name: main
+  workspace: /opt/projects/phantomv1.5
+  bootstrap-dispatch:
+    registration-id: REPLACE_WITH_HUB_REGISTRATION_ID
+    room: main
+    workspace: /opt/projects/phantomv1.5
+    starts-at-ms: 0
+    expires-at-ms: 0
+    tasks:
+      RV21-POLICY:
+        assignee: oraclevm/agy
+        goal: 在独立工作树实现项目身份、角色和派单策略解析。仓库策略仅表达偏好，实际授权由 Hub 管理。不得修改在线实例。
+        scope: [crates/phantom-room/src/policy.rs, crates/phantom-room/src/lib.rs]
+        acceptance:
+          - 项目标识在工作目录变化后保持稳定，跨项目授权拒绝
+          - 支持手动、批量确认、自动三种模式，未知策略默认拒绝自动派单
+          - 验证仓库配置不能授予派单、终端、审批或验收权限
+      RV21-SCHEDULE:
+        assignee: oraclevm/agy
+        goal: 复用现有遥测调度，结合任务角色、项目绑定、设备负载和额度推荐执行人。仅在隔离工作树运行测试。
+        scope: [crates/phantom-room/src/schedule.rs, crates/phantom-room/src/store.rs]
+        acceptance:
+          - 排除离线、无权限、跨项目专属及验收冲突的候选人
+          - 过期遥测标记未知，低算力设备优先只读任务
+          - 已开工或投递不确定的任务不得盲目重派，给出原因和恢复条件
+      RV21-UI:
+        assignee: node10/agy
+        goal: 在 Room 设置中实现协作策略与任务批量确认，显示项目、执行人、分配理由和权限状态。仅使用独立工作树和模拟服务。
+        scope: [src/features/room, src/features/settings]
+        acceptance:
+          - 覆盖手动、批量确认和自动模式，自动模式无须回查聊天
+          - 支持查看有效授权、过期状态和撤销入口
+          - 窄屏可操作，显示建单、投递、接单、验收的独立状态
+      RV21-HUB:
+        assignee: oraclevm/agy
+        goal: 在临时 Hub 模拟迁移及接管，恢复任务、关联消息和交付记录。不得在在线 Hub 执行切换、复制凭证或迁移数据。
+        scope: [crates/phantom-server/src/room/migration.rs, crates/phantom-server/src/room/mod.rs]
+        acceptance:
+          - 新 Hub 验证项目与接管权限后才可恢复写入，旧 Hub 失去写权
+          - 跨目录迁移保持任务编号和幂等记录，重复接管没有重复派发
+          - 覆盖中途失败、回退和双 Hub 冲突，不迁移令牌
+      RV21-QA:
+        assignee: node3/agy
+        goal: 只读复核项目策略、自动派单和 Hub 迁移边界，返回独立用例和风险清单。不编译、不改文件、不访问运行库。
+        scope: [docs/contracts, crates/phantom-room/src, crates/phantom-server/src/room]
+        acceptance:
+          - 覆盖冒名、越权、凭证撤销、过期与同人自验
+          - 覆盖重复投递、离线重连、双方同时接管与时钟偏差
+          - 给出版本、证据和未验证项，不把设计审查计作运行验收

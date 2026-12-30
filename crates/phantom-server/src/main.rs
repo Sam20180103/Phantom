@@ -311,11 +311,12 @@ pub(crate) fn init_room_v2(
         phantom_room::Service::from_env_with_auth(Some(auth))
             .expect("Room v2 startup failed")?
     } else if config.room.v2.enabled {
-        phantom_room::Service::open(
+        phantom_room::Service::open_with_profiles(
             config.room.name.clone(),
             config.room.v2.data_dir.clone(),
             config.room.v2.credentials.clone(),
             Some(auth),
+            config.room.schedule_profiles.clone(),
         )
         .expect("Room v2 startup failed")
     } else {
@@ -380,6 +381,10 @@ pub(crate) fn build_app(state: Arc<AppState>) -> Router {
         .route(
             "/api/room/telemetry",
             get(room::telemetry::get_telemetry).post(room::telemetry::post_telemetry),
+        )
+        .route(
+            "/api/room/dispatch-policy",
+            get(room::dispatch::get_policy).post(room::dispatch::update_policy),
         )
         .route("/api/room/schedule", get(room::telemetry::get_schedule))
         .route("/api/room/ref", get(room::http::get_ref))
@@ -447,6 +452,7 @@ pub(crate) fn build_app(state: Arc<AppState>) -> Router {
         .merge(protected)
         .layer(CompressionLayer::new())
         .layer(axum::middleware::from_fn(cache_control))
+        .layer(axum::middleware::from_fn(http::auth::normalize_authority))
         .with_state(state)
 }
 

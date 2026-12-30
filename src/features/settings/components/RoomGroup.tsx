@@ -2,16 +2,18 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { HubConnectForm } from "@/features/room/components/HubConnectForm";
+import { RoomDispatchPolicyPanel } from "@/features/room/components/RoomDispatchPolicyPanel";
 import {
+  type AuthMeResponse,
   createPairCode,
   fetchAuthMe,
   fetchPeerStatus,
   getRoomSessionMeta,
   joinPeerLive,
   leavePeerLive,
-  type AuthMeResponse,
   type PairCodeResponse,
   type PeerLinkStatus,
+  resolveHubHttpBase,
 } from "@/features/room/lib/hubApi";
 import { parsePeerPairString } from "@/features/room/lib/pairCode";
 import { useRoomStore } from "@/features/room/store/roomStore";
@@ -40,6 +42,7 @@ export function RoomGroup() {
   const reconnect = useRoomStore((s) => s.reconnect);
 
   const v2Principal = useRoomV2Store((s) => s.principal);
+  const v2Tasks = useRoomV2Store((s) => s.projection.tasks);
   const resetV2 = useRoomV2Store((s) => s.reset);
   const initV2 = useRoomV2Store((s) => s.init);
 
@@ -96,6 +99,18 @@ export function RoomGroup() {
   const effectiveRole = authMe?.role ?? currentRole;
   const isConnected = !unavailable && Boolean(room || hub || !isTauri());
   const canGeneratePairCode = Boolean(authMe?.authenticated);
+  const sameOriginHub =
+    !isTauri() &&
+    (!hub ||
+      (typeof window !== "undefined" &&
+        resolveHubHttpBase(hub) === window.location.origin));
+  const canManageDispatchPolicy =
+    sameOriginHub && Boolean(authMe?.authenticated) && authMe?.role === "admin";
+  const dispatchPolicyUnauthorizedReason = !sameOriginHub
+    ? "Same-origin Hub browser admin session is required to manage dispatch policy."
+    : !authMe?.authenticated
+      ? "Sign in as a Hub admin to view or modify collaboration dispatch policy."
+      : `Admin role required to manage dispatch policy (signed in as ${authMe.role ?? "member"}).`;
 
   const parsedPeerPair = useMemo(
     () => (peerPairInput.trim() ? parsePeerPairString(peerPairInput) : null),
@@ -304,6 +319,14 @@ export function RoomGroup() {
         )}
       </div>
 
+      <RoomDispatchPolicyPanel
+        authorized={canManageDispatchPolicy}
+        unauthorizedReason={dispatchPolicyUnauthorizedReason}
+        skipInitialFetch={!canManageDispatchPolicy}
+        roomTasks={v2Tasks}
+        principal={v2Principal}
+      />
+
       {!isTauri() && peerStatus && (
         <div className="flex flex-col gap-3 rounded-lg border border-border/60 bg-card/40 p-3.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -389,7 +412,8 @@ export function RoomGroup() {
                 />
                 {parsedPeerPair?.ok && (
                   <div className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
-                    Hub: <span className="font-mono">{parsedPeerPair.data.url}</span>
+                    Hub:{" "}
+                    <span className="font-mono">{parsedPeerPair.data.url}</span>
                     {parsedPeerPair.data.peerName
                       ? ` | Suggested name: ${parsedPeerPair.data.peerName}`
                       : ""}

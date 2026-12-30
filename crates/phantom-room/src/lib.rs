@@ -1,14 +1,21 @@
 //! Room v2 authority. Host paths and terminal operations stay on peers.
+pub mod policy;
 pub mod schedule;
 mod store;
 mod transport;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value as V};
-use std::collections::{BTreeMap, BTreeSet};
+pub use policy::{
+    evaluate_capabilities, evaluate_dispatch, normalize_remote_url, parse_repo_policy_sanitized,
+    parse_repo_policy_strict, AgentRole, DispatchDecision, DispatchEvaluation, DispatchMode,
+    DispatchRequest, EffectiveCapabilities, HubProjectGrant, PolicyDenyReason, PolicyError,
+    ProjectId, ProjectIdentity, RepoPolicyParseResult, RepoPolicyPreferences,
+};
 pub use schedule::{
     Availability, EvaluatedTelemetry, ExcludedCandidate, QuotaStatus, ScheduleCandidate,
     ScheduleRecommendation, TelemetryReport,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as V};
+use std::collections::{BTreeMap, BTreeSet};
 pub use store::Hub;
 pub use transport::{requested, AuthIdentity, Credential, DynamicAuth, Service};
 
@@ -237,6 +244,10 @@ impl Task {
     }
     fn authorize(&self, p: &Principal, k: &str, receipt: bool) -> Result<()> {
         let id = &p.principal_id;
+        let is_human_admin_verifier = p.kind == Kind::Human
+            && p.has(Scope::Write)
+            && p.has(Scope::Approve)
+            && self.spec["verifier"] == *id;
         let ok = if receipt {
             matches!(p.kind, Kind::Agent | Kind::ExternalBot) && self.participants.contains(id)
         } else {
@@ -253,7 +264,7 @@ impl Task {
                 "task.resume" => {
                     p.kind == Kind::Human
                         && p.has(Scope::Write)
-                        && (self.creator == *id || self.owner() == id)
+                        && (self.creator == *id || self.owner() == id || is_human_admin_verifier)
                 }
                 "collaboration.reveal" => p.has(Scope::Write) && self.creator == *id,
                 "collaboration.arbitrate" => {
@@ -262,7 +273,10 @@ impl Task {
                         && self.collaboration_mode() == "unified_arbiter"
                         && self.spec["collaboration"]["arbiter"] == *id
                 }
-                _ => p.has(Scope::Write) && (self.creator == *id || self.owner() == id),
+                _ => {
+                    p.has(Scope::Write)
+                        && (self.creator == *id || self.owner() == id || is_human_admin_verifier)
+                }
             }
         };
         check(ok, "forbidden")

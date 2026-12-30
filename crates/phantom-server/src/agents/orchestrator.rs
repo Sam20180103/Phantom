@@ -113,6 +113,137 @@ pub fn tools() -> Value {
     ])
 }
 
+/// The tools the brain may call when Room v2 project dispatch policy is active.
+pub fn room_tools(mode: &str) -> Value {
+    let f = |name: &str, desc: &str, props: Value, required: Vec<&str>| {
+        json!({
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": desc,
+                "parameters": {
+                    "type": "object",
+                    "properties": props,
+                    "required": required,
+                },
+            },
+        })
+    };
+    let dispatch_desc = if mode == "batch" {
+        "Stage a proposed Room v2 task for Hub admin batch confirmation. Pass assignee=\"auto\" to auto-pick the best healthy executor."
+    } else {
+        "Create and dispatch a Room v2 task immediately and notify the assigned executor. Pass assignee=\"auto\" to auto-pick the best healthy executor."
+    };
+    let mut list = vec![
+        f(
+            "list_executors",
+            "List all available local and remote peer executors with live availability, quota, role, and active task counts.",
+            json!({"task_id": {"type": "string", "description": "Optional task_id to get schedule recommendations."}}),
+            vec![],
+        ),
+        f(
+            "dispatch_room_task",
+            dispatch_desc,
+            json!({
+                "task_id": {"type": "string"},
+                "goal": {"type": "string"},
+                "assignee": {"type": "string"},
+                "scope": {"type": "array", "items": {"type": "string"}},
+                "acceptance": {"type": "array", "items": {"type": "string"}},
+                "reason": {"type": "string"},
+                "depends_on": {"type": "array", "items": {"type": "string"}}
+            }),
+            vec!["goal", "assignee", "scope", "acceptance"],
+        ),
+        f(
+            "list_room_tasks",
+            "List current project Room v2 tasks with stage, delivery, assignee, verifier, and decision states.",
+            json!({}),
+            vec![],
+        ),
+        f(
+            "read_handoff",
+            "Read a handoff file from local .phantom/handoff/<file> or remote <peer>:<file>.",
+            json!({"file": {"type": "string"}}),
+            vec!["file"],
+        ),
+        f(
+            "propose_decision",
+            "Open a Room v2 decision card requiring explicit human approval for high-risk changes.",
+            json!({
+                "task_id": {"type": "string"},
+                "category": {"type": "string", "enum": ["scope", "prototype", "policy", "first_run", "final_acceptance"]},
+                "background": {"type": "string"},
+                "choices": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "choice_id": {"type": "string"},
+                            "label": {"type": "string"},
+                            "impact": {"type": "string"}
+                        },
+                        "required": ["choice_id", "label", "impact"]
+                    }
+                },
+                "recommended": {"type": "string"},
+                "rationale": {"type": "string"}
+            }),
+            vec!["task_id", "background", "choices", "recommended", "rationale"],
+        ),
+        f(
+            "finish",
+            "Call when tasks are staged/dispatched, verified, or cannot proceed, with a concise summary.",
+            json!({"summary": {"type": "string"}}),
+            vec!["summary"],
+        ),
+    ];
+    if mode == "automatic" {
+        list.insert(
+            3,
+            f(
+                "manage_room_task",
+                "Manage an active Room v2 task: retry stalled delivery, reassign (supports assignee=\"auto\" and force_reopen=true), cancel, or verify (accept/return with evidence).",
+                json!({
+                    "task_id": {"type": "string"},
+                    "action": {"type": "string", "enum": ["retry", "reassign", "cancel", "verify"]},
+                    "assignee": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "force_reopen": {"type": "boolean"},
+                    "verdict": {"type": "string", "enum": ["accept", "return"]},
+                    "evidence": {"type": "array", "items": {"type": "string"}}
+                }),
+                vec!["task_id", "action"],
+            ),
+        );
+    }
+    Value::Array(list)
+}
+
+/// System prompt for Room v2 policy-aware autonomous / batch orchestration.
+pub fn room_system_prompt(mode: &str, project_id: &str, roster_json: &str) -> String {
+    let mode_rules = if mode == "batch" {
+        "Active mode: BATCH CONFIRM.\n\
+- Decompose the goal into clear, concrete, non-overlapping tasks.\n\
+- Call dispatch_room_task for each task to stage it for Hub admin confirmation.\n\
+- Once all tasks are staged, call finish and tell the human to review and confirm them in Room Policy / Settings."
+    } else {
+        "Active mode: AUTOMATIC.\n\
+- Decompose the goal into concrete tasks with explicit scope and acceptance criteria.\n\
+- Pick the best healthy online executor from the roster (or pass assignee=\"auto\").\n\
+- Call dispatch_room_task to create and dispatch tasks immediately.\n\
+- Use list_room_tasks to check progress. If a task is stalled or its executor is offline/exhausted, use manage_room_task (retry or reassign with force_reopen=true).\n\
+- When a task is in_review, inspect its handoff/evidence and use manage_room_task (verify accept/return). Never approve human decision cards; use propose_decision for high-risk choices.\n\
+- Do not spin in a loop waiting for long-running coding tasks; once dispatched or verified, call finish with a clear status summary."
+    };
+    format!(
+        "You are the Phantom Room v2 project coordinator for project `{project_id}`.\n\n\
+{mode_rules}\n\n\
+Current executors & telemetry:\n{roster_json}"
+    )
+}
+
 /// The standing instructions that make the brain use files + primitives right.
 pub fn system_prompt(roster: &str) -> String {
     format!(

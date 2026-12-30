@@ -25,9 +25,12 @@ pub mod attach;
 pub mod client;
 pub mod commands;
 pub mod credentials;
+pub mod dispatch;
 pub mod http;
 pub(crate) mod inbox;
 pub mod mcp;
+#[cfg(test)]
+pub mod migration;
 pub mod peer;
 pub mod peer_link;
 pub mod telemetry;

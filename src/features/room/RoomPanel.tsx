@@ -12,10 +12,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { HubConnectForm } from "@/features/room/components/HubConnectForm";
+import { RoomDispatchPolicyPanel } from "@/features/room/components/RoomDispatchPolicyPanel";
 import { RoomV2DecisionCenter } from "@/features/room/components/RoomV2DecisionCenter";
 import {
   type DraftSourceMessage,
   RoomV2TaskList,
+  taskDraftFromMessage,
 } from "@/features/room/components/RoomV2TaskList";
 import {
   type Attachment,
@@ -98,9 +100,9 @@ export function RoomPanel({ cwd, standalone = false }: Props) {
   const refreshTelemetryV2 = useRoomV2Store((s) => s.refreshTelemetry);
   const recommendScheduleV2 = useRoomV2Store((s) => s.recommendSchedule);
 
-  const [activeTab, setActiveTab] = useState<"chat" | "tasks" | "decisions">(
-    "chat",
-  );
+  const [activeTab, setActiveTab] = useState<
+    "chat" | "tasks" | "decisions" | "policy"
+  >("chat");
   const [draftSourceMessage, setDraftSourceMessage] =
     useState<DraftSourceMessage | null>(null);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
@@ -184,6 +186,48 @@ export function RoomPanel({ cwd, standalone = false }: Props) {
     const timer = setInterval(tick, ROSTER_FAST_MS);
     return () => clearInterval(timer);
   }, [rosterCwd, refreshRoster]);
+
+  const pendingDraft = useRef(0);
+  useEffect(() => {
+    if (!cwd || !epoch || !room || activeTab !== "chat") return;
+    return () => {
+      pendingDraft.current++;
+    };
+  }, [cwd, epoch, room, activeTab]);
+
+  async function openTaskDraft(m: RoomMsg, ref: SourceMessageRef) {
+    const request = ++pendingDraft.current;
+    const target = m.mentions.length === 1 ? m.mentions[0] : undefined;
+    const assignee = target?.agent
+      ? `${target.peer}/${target.agent}`
+      : undefined;
+    let saved: unknown;
+    if (
+      cwd &&
+      assignee &&
+      /^[a-zA-Z0-9_-]+$/.test(ref.epoch) &&
+      Number.isSafeInteger(ref.seq)
+    ) {
+      try {
+        const file = await invoke<{ kind: string; content?: string }>(
+          "fs_read_file",
+          {
+            path: `${cwd}/.phantom/handoff/task-${ref.epoch}-${ref.seq}.json`,
+            workspace: currentWorkspaceEnv(),
+          },
+        );
+        if (file.kind === "text" && file.content)
+          saved = JSON.parse(file.content);
+      } catch {
+        // Chat messages without a local task draft still open the editable form.
+      }
+    }
+    if (request !== pendingDraft.current) return;
+    setDraftSourceMessage(
+      taskDraftFromMessage(ref, m.text, assignee, room || "main", saved),
+    );
+    setActiveTab("tasks");
+  }
 
   const openPicker = async () => {
     setPicking((p) => !p);
@@ -324,6 +368,13 @@ export function RoomPanel({ cwd, standalone = false }: Props) {
   const isConnected = !unavailable && Boolean(room || hub || !isTauri());
   const isRoomOnly = standalone || currentRole === "room-only";
   const canManageHistory = !isTauri() && !hub && currentRole === "admin";
+  const canManageDispatchPolicy = canManageHistory && v2AuthMode === "cookie";
+  const dispatchPolicyUnauthorizedReason =
+    isTauri() || hub
+      ? "Same-origin Hub browser admin session is required to manage dispatch policy."
+      : currentRole !== "admin"
+        ? `Admin role required to manage dispatch policy (current role: ${currentRole ?? "unauthenticated"}).`
+        : "Direct browser cookie session required to manage dispatch policy.";
 
   const runPrune = async (
     spec:
@@ -751,8 +802,8 @@ export function RoomPanel({ cwd, standalone = false }: Props) {
       )}
 
       {v2Supported && (
-        <div className="flex items-center gap-1 border-b border-border/60 px-3 py-1">
-          {(["chat", "tasks", "decisions"] as const).map((tab) => {
+        <div className="flex flex-wrap items-center gap-1 border-b border-border/60 px-3 py-1">
+          {(["chat", "tasks", "decisions", "policy"] as const).map((tab) => {
             const allTasks = Object.values(v2Projection.tasks);
             const activeTasks = allTasks.filter(
               (t) => t.stage !== "done" && t.stage !== "cancelled",
@@ -778,7 +829,9 @@ export function RoomPanel({ cwd, standalone = false }: Props) {
                     ? "Chat"
                     : tab === "tasks"
                       ? "Tasks"
-                      : "Decisions"}
+                      : tab === "decisions"
+                        ? "Decisions"
+                        : "Policy"}
                 </span>
                 {tab === "tasks" && allTasks.length > 0 && (
                   <span
@@ -864,6 +917,24 @@ export function RoomPanel({ cwd, standalone = false }: Props) {
             principal={v2Principal}
             lastError={v2LastError}
             onDispatch={dispatchV2}
+          />
+        </div>
+      )}
+
+      {v2Supported && activeTab === "policy" && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          <RoomDispatchPolicyPanel
+            compact
+            authorized={canManageDispatchPolicy}
+            unauthorizedReason={dispatchPolicyUnauthorizedReason}
+            skipInitialFetch={!canManageDispatchPolicy}
+            roomTasks={v2Projection.tasks}
+            principal={v2Principal}
+            onOpenTask={(taskId) => {
+              setFocusedTaskId(taskId);
+              setActiveTab("tasks");
+            }}
+            onOpenManualTaskForm={() => setActiveTab("tasks")}
           />
         </div>
       )}
@@ -973,13 +1044,7 @@ export function RoomPanel({ cwd, standalone = false }: Props) {
                     }}
                     onCreateTaskFromMessage={
                       sourceRef
-                        ? () => {
-                            setDraftSourceMessage({
-                              ref: sourceRef,
-                              previewText: m.text,
-                            });
-                            setActiveTab("tasks");
-                          }
+                        ? () => void openTaskDraft(m, sourceRef)
                         : undefined
                     }
                     onLinkMessageToTask={

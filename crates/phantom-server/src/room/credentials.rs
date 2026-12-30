@@ -180,6 +180,49 @@ pub struct VerifiedAgent {
     pub token_hash: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectDispatchRecord {
+    pub project_key: String,
+    pub mode: String,
+    pub coordinator: String,
+    pub revision: i64,
+    pub updated_by: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DispatchProposalRecord {
+    pub id: String,
+    pub project_key: String,
+    pub task_id: String,
+    pub proposer: String,
+    pub goal: String,
+    pub assignee: String,
+    pub verifier: String,
+    pub scope: Vec<String>,
+    pub acceptance: Vec<String>,
+    pub depends_on: Vec<String>,
+    pub forbidden: Vec<String>,
+    pub artifacts: Vec<serde_json::Value>,
+    pub schedule: Option<serde_json::Value>,
+    pub reason: String,
+    pub status: String,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+    pub decided_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DispatchAuditRecord {
+    pub id: i64,
+    pub project_key: String,
+    pub actor: String,
+    pub action: String,
+    pub task_id: Option<String>,
+    pub detail: serde_json::Value,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerRecord {
@@ -234,6 +277,7 @@ struct MemoryState {
 }
 
 pub struct CredentialsStore {
+    pub(super) dispatch_lock: tokio::sync::Mutex<()>,
     conn: Mutex<Connection>,
     mem: Mutex<MemoryState>,
 }
@@ -268,6 +312,7 @@ impl CredentialsStore {
         Ok(Self {
             conn: Mutex::new(conn),
             mem: Mutex::new(MemoryState::default()),
+            dispatch_lock: Default::default(),
         })
     }
 
@@ -278,6 +323,7 @@ impl CredentialsStore {
         Ok(Self {
             conn: Mutex::new(conn),
             mem: Mutex::new(MemoryState::default()),
+            dispatch_lock: Default::default(),
         })
     }
 
@@ -1214,6 +1260,450 @@ impl CredentialsStore {
         Ok(out)
     }
 
+    pub fn is_active_admin_username(&self, username: &str) -> bool {
+        let trimmed = username.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let conn = self.conn.lock().expect("auth db poisoned");
+        conn.query_row(
+            "SELECT 1 FROM users WHERE username = ?1 AND role = 'admin' AND disabled = 0 LIMIT 1",
+            params![trimmed],
+            |_| Ok(true),
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    }
+
+    pub(super) fn dispatch_mode(&self, grant: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .lock()
+            .expect("auth db poisoned")
+            .query_row(
+                "SELECT mode FROM dispatch_controls WHERE grant_id=?1",
+                [grant],
+                |row| row.get(0),
+            )
+            .optional()
+    }
+
+    pub(super) fn set_dispatch_mode(&self, grant: &str, mode: &str) -> rusqlite::Result<bool> {
+        self.conn
+            .lock()
+            .expect("auth db poisoned")
+            .execute(
+                "INSERT INTO dispatch_controls(grant_id,mode) VALUES(?1,?2)
+             ON CONFLICT(grant_id) DO UPDATE SET mode=excluded.mode
+             WHERE dispatch_controls.mode!='revoked'",
+                [grant, mode],
+            )
+            .map(|n| n == 1)
+    }
+
+    pub(super) fn get_project_dispatch(
+        &self,
+        project_key: &str,
+    ) -> Result<ProjectDispatchRecord, String> {
+        let conn = self.conn.lock().expect("auth db poisoned");
+        if let Some(rec) = conn
+            .query_row(
+                "SELECT project_key, mode, coordinator, revision, updated_by, updated_at
+                 FROM dispatch_projects WHERE project_key = ?1",
+                params![project_key],
+                |row| {
+                    Ok(ProjectDispatchRecord {
+                        project_key: row.get(0)?,
+                        mode: row.get(1)?,
+                        coordinator: row.get(2)?,
+                        revision: row.get(3)?,
+                        updated_by: row.get(4)?,
+                        updated_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("read dispatch project: {e}"))?
+        {
+            return Ok(rec);
+        }
+        let legacy_mode: Option<String> = conn
+            .query_row(
+                "SELECT mode FROM dispatch_controls WHERE grant_id = ?1",
+                params![project_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("read legacy dispatch control: {e}"))?;
+        let mode = match legacy_mode.as_deref() {
+            Some("automatic") => "automatic",
+            Some("batch") => "batch",
+            _ => "manual",
+        };
+        Ok(ProjectDispatchRecord {
+            project_key: project_key.to_string(),
+            mode: mode.to_string(),
+            coordinator: String::new(),
+            revision: 1,
+            updated_by: String::new(),
+            updated_at: 0,
+        })
+    }
+
+    pub(super) fn update_project_dispatch(
+        &self,
+        project_key: &str,
+        expected_revision: i64,
+        mode: Option<&str>,
+        coordinator: Option<&str>,
+        updated_by: &str,
+    ) -> Result<Option<ProjectDispatchRecord>, String> {
+        let mut conn = self.conn.lock().expect("auth db poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin dispatch project tx: {e}"))?;
+        let current = match tx
+            .query_row(
+                "SELECT project_key, mode, coordinator, revision, updated_by, updated_at
+                 FROM dispatch_projects WHERE project_key = ?1",
+                params![project_key],
+                |row| {
+                    Ok(ProjectDispatchRecord {
+                        project_key: row.get(0)?,
+                        mode: row.get(1)?,
+                        coordinator: row.get(2)?,
+                        revision: row.get(3)?,
+                        updated_by: row.get(4)?,
+                        updated_at: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("select dispatch project: {e}"))?
+        {
+            Some(rec) => rec,
+            None => {
+                let legacy_mode: Option<String> = tx
+                    .query_row(
+                        "SELECT mode FROM dispatch_controls WHERE grant_id = ?1",
+                        params![project_key],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("select legacy dispatch control: {e}"))?;
+                let seed_mode = match legacy_mode.as_deref() {
+                    Some("automatic") => "automatic",
+                    Some("batch") => "batch",
+                    _ => "manual",
+                };
+                ProjectDispatchRecord {
+                    project_key: project_key.to_string(),
+                    mode: seed_mode.to_string(),
+                    coordinator: String::new(),
+                    revision: 1,
+                    updated_by: String::new(),
+                    updated_at: 0,
+                }
+            }
+        };
+        if current.revision != expected_revision {
+            return Ok(None);
+        }
+        let next_mode = mode.unwrap_or(&current.mode).to_string();
+        let next_coordinator = coordinator.unwrap_or(&current.coordinator).to_string();
+        let next_revision = current.revision + 1;
+        let ts = now_ms();
+        tx.execute(
+            "INSERT INTO dispatch_projects (project_key, mode, coordinator, revision, updated_by, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(project_key) DO UPDATE SET
+               mode = excluded.mode,
+               coordinator = excluded.coordinator,
+               revision = excluded.revision,
+               updated_by = excluded.updated_by,
+               updated_at = excluded.updated_at",
+            params![project_key, next_mode, next_coordinator, next_revision, updated_by, ts],
+        )
+        .map_err(|e| format!("upsert dispatch project: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("commit dispatch project: {e}"))?;
+        Ok(Some(ProjectDispatchRecord {
+            project_key: project_key.to_string(),
+            mode: next_mode,
+            coordinator: next_coordinator,
+            revision: next_revision,
+            updated_by: updated_by.to_string(),
+            updated_at: ts,
+        }))
+    }
+
+    fn bump_project_revision_tx(
+        tx: &rusqlite::Transaction<'_>,
+        project_key: &str,
+        actor: &str,
+        ts: i64,
+    ) -> Result<(), String> {
+        let existing: Option<(String, String, i64)> = tx
+            .query_row(
+                "SELECT mode, coordinator, revision FROM dispatch_projects WHERE project_key = ?1",
+                params![project_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("read project revision: {e}"))?;
+        match existing {
+            Some((_, _, rev)) => {
+                tx.execute(
+                    "UPDATE dispatch_projects SET revision = ?1, updated_by = ?2, updated_at = ?3
+                     WHERE project_key = ?4",
+                    params![rev + 1, actor, ts, project_key],
+                )
+                .map_err(|e| format!("bump project revision: {e}"))?;
+            }
+            None => {
+                let legacy_mode: Option<String> = tx
+                    .query_row(
+                        "SELECT mode FROM dispatch_controls WHERE grant_id = ?1",
+                        params![project_key],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("read legacy dispatch control: {e}"))?;
+                let seed_mode = match legacy_mode.as_deref() {
+                    Some("automatic") => "automatic",
+                    Some("batch") => "batch",
+                    _ => "manual",
+                };
+                tx.execute(
+                    "INSERT INTO dispatch_projects (project_key, mode, coordinator, revision, updated_by, updated_at)
+                     VALUES (?1, ?2, '', 2, ?3, ?4)",
+                    params![project_key, seed_mode, actor, ts],
+                )
+                .map_err(|e| format!("seed project revision: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn stage_dispatch_proposal(
+        &self,
+        proposal: &DispatchProposalRecord,
+    ) -> Result<(DispatchProposalRecord, bool), String> {
+        let mut conn = self.conn.lock().expect("auth db poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin stage proposal tx: {e}"))?;
+        let existing = tx
+            .query_row(
+                "SELECT id, project_key, task_id, proposer, goal, assignee, verifier,
+                        scope_json, acceptance_json, depends_on_json, forbidden_json,
+                        artifacts_json, schedule_json, reason, status, created_at,
+                        decided_at, decided_by
+                 FROM dispatch_proposals
+                 WHERE project_key = ?1 AND task_id = ?2",
+                params![proposal.project_key, proposal.task_id],
+                row_to_dispatch_proposal,
+            )
+            .optional()
+            .map_err(|e| format!("check existing proposal: {e}"))?;
+        if let Some(found) = existing {
+            if found.status == "pending" || found.status == "dispatched" {
+                return Ok((found, false));
+            }
+        }
+        let scope_json = serde_json::to_string(&proposal.scope).unwrap_or_else(|_| "[]".into());
+        let acceptance_json =
+            serde_json::to_string(&proposal.acceptance).unwrap_or_else(|_| "[]".into());
+        let depends_on_json =
+            serde_json::to_string(&proposal.depends_on).unwrap_or_else(|_| "[]".into());
+        let forbidden_json =
+            serde_json::to_string(&proposal.forbidden).unwrap_or_else(|_| "[]".into());
+        let artifacts_json =
+            serde_json::to_string(&proposal.artifacts).unwrap_or_else(|_| "[]".into());
+        let schedule_json = proposal
+            .schedule
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok());
+        tx.execute(
+            "INSERT INTO dispatch_proposals (
+                id, project_key, task_id, proposer, goal, assignee, verifier,
+                scope_json, acceptance_json, depends_on_json, forbidden_json,
+                artifacts_json, schedule_json, reason, status, created_at,
+                decided_at, decided_by
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,'pending',?15,NULL,NULL)
+             ON CONFLICT(project_key, task_id) DO UPDATE SET
+                id = excluded.id,
+                proposer = excluded.proposer,
+                goal = excluded.goal,
+                assignee = excluded.assignee,
+                verifier = excluded.verifier,
+                scope_json = excluded.scope_json,
+                acceptance_json = excluded.acceptance_json,
+                depends_on_json = excluded.depends_on_json,
+                forbidden_json = excluded.forbidden_json,
+                artifacts_json = excluded.artifacts_json,
+                schedule_json = excluded.schedule_json,
+                reason = excluded.reason,
+                status = 'pending',
+                created_at = excluded.created_at,
+                decided_at = NULL,
+                decided_by = NULL",
+            params![
+                proposal.id,
+                proposal.project_key,
+                proposal.task_id,
+                proposal.proposer,
+                proposal.goal,
+                proposal.assignee,
+                proposal.verifier,
+                scope_json,
+                acceptance_json,
+                depends_on_json,
+                forbidden_json,
+                artifacts_json,
+                schedule_json,
+                proposal.reason,
+                proposal.created_at,
+            ],
+        )
+        .map_err(|e| format!("insert dispatch proposal: {e}"))?;
+        Self::bump_project_revision_tx(&tx, &proposal.project_key, &proposal.proposer, proposal.created_at)?;
+        tx.commit()
+            .map_err(|e| format!("commit dispatch proposal: {e}"))?;
+        Ok((proposal.clone(), true))
+    }
+
+    pub(super) fn list_dispatch_proposals(
+        &self,
+        project_key: &str,
+    ) -> Result<Vec<DispatchProposalRecord>, String> {
+        let conn = self.conn.lock().expect("auth db poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_key, task_id, proposer, goal, assignee, verifier,
+                        scope_json, acceptance_json, depends_on_json, forbidden_json,
+                        artifacts_json, schedule_json, reason, status, created_at,
+                        decided_at, decided_by
+                 FROM dispatch_proposals
+                 WHERE project_key = ?1 AND status != 'discarded'
+                 ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
+                 LIMIT 100",
+            )
+            .map_err(|e| format!("prepare list proposals: {e}"))?;
+        let rows = stmt
+            .query_map(params![project_key], row_to_dispatch_proposal)
+            .map_err(|e| format!("query list proposals: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("read proposal row: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub(super) fn get_pending_proposal(
+        &self,
+        project_key: &str,
+        task_id: &str,
+    ) -> Result<Option<DispatchProposalRecord>, String> {
+        let conn = self.conn.lock().expect("auth db poisoned");
+        conn.query_row(
+            "SELECT id, project_key, task_id, proposer, goal, assignee, verifier,
+                    scope_json, acceptance_json, depends_on_json, forbidden_json,
+                    artifacts_json, schedule_json, reason, status, created_at,
+                    decided_at, decided_by
+             FROM dispatch_proposals
+             WHERE project_key = ?1 AND task_id = ?2 AND status = 'pending'",
+            params![project_key, task_id],
+            row_to_dispatch_proposal,
+        )
+        .optional()
+        .map_err(|e| format!("get pending proposal: {e}"))
+    }
+
+    pub(super) fn set_proposal_status(
+        &self,
+        project_key: &str,
+        task_id: &str,
+        next_status: &str,
+        decided_by: &str,
+    ) -> Result<bool, String> {
+        let mut conn = self.conn.lock().expect("auth db poisoned");
+        let tx = conn
+            .transaction()
+            .map_err(|e| format!("begin proposal status tx: {e}"))?;
+        let ts = now_ms();
+        let changed = tx
+            .execute(
+                "UPDATE dispatch_proposals
+                 SET status = ?1, decided_at = ?2, decided_by = ?3
+                 WHERE project_key = ?4 AND task_id = ?5 AND status = 'pending'",
+                params![next_status, ts, decided_by, project_key, task_id],
+            )
+            .map_err(|e| format!("update proposal status: {e}"))?;
+        if changed > 0 {
+            Self::bump_project_revision_tx(&tx, project_key, decided_by, ts)?;
+        }
+        tx.commit()
+            .map_err(|e| format!("commit proposal status: {e}"))?;
+        Ok(changed > 0)
+    }
+
+    pub(super) fn record_dispatch_audit(
+        &self,
+        project_key: &str,
+        actor: &str,
+        action: &str,
+        task_id: Option<&str>,
+        detail: &serde_json::Value,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().expect("auth db poisoned");
+        let detail_json = serde_json::to_string(detail).unwrap_or_else(|_| "{}".into());
+        conn.execute(
+            "INSERT INTO dispatch_audit (project_key, actor, action, task_id, detail_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![project_key, actor, action, task_id, detail_json, now_ms()],
+        )
+        .map_err(|e| format!("insert dispatch audit: {e}"))?;
+        Ok(())
+    }
+
+    pub(super) fn list_dispatch_audit(
+        &self,
+        project_key: &str,
+        limit: usize,
+    ) -> Result<Vec<DispatchAuditRecord>, String> {
+        let conn = self.conn.lock().expect("auth db poisoned");
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_key, actor, action, task_id, detail_json, created_at
+                 FROM dispatch_audit
+                 WHERE project_key = ?1
+                 ORDER BY id DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| format!("prepare dispatch audit: {e}"))?;
+        let rows = stmt
+            .query_map(params![project_key, limit.clamp(1, 200) as i64], |row| {
+                let raw: String = row.get(5)?;
+                Ok(DispatchAuditRecord {
+                    id: row.get(0)?,
+                    project_key: row.get(1)?,
+                    actor: row.get(2)?,
+                    action: row.get(3)?,
+                    task_id: row.get(4)?,
+                    detail: serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({})),
+                    created_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| format!("query dispatch audit: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("read audit row: {e}"))?);
+        }
+        Ok(out)
+    }
+
     pub fn list_active_registered_agents(&self) -> Result<Vec<RegisteredAgentRecord>, String> {
         let conn = self.conn.lock().expect("auth db poisoned");
         let mut stmt = conn
@@ -1624,7 +2114,11 @@ impl phantom_room::DynamicAuth for CredentialsStore {
                 return Some(phantom_room::AuthIdentity {
                     principal: phantom_room::Principal {
                         principal_id: eph.agent_id.clone(),
-                        kind: phantom_room::Kind::Agent,
+                        kind: if super::inbox::enabled() {
+                            phantom_room::Kind::Agent
+                        } else {
+                            phantom_room::Kind::ExternalBot
+                        },
                         scopes: vec![phantom_room::Scope::Chat, phantom_room::Scope::Write],
                     },
                     auth_id: Some(eph.token_hash.clone()),
@@ -1805,6 +2299,56 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          );
          CREATE INDEX IF NOT EXISTS idx_devices_user_id ON devices(user_id);
 
+         CREATE TABLE IF NOT EXISTS dispatch_controls (
+             grant_id TEXT PRIMARY KEY,
+             mode TEXT NOT NULL CHECK(mode IN ('manual','batch','automatic','revoked'))
+         );
+
+         CREATE TABLE IF NOT EXISTS dispatch_projects (
+             project_key TEXT PRIMARY KEY,
+             mode TEXT NOT NULL CHECK(mode IN ('manual','batch','automatic')),
+             coordinator TEXT NOT NULL DEFAULT '',
+             revision INTEGER NOT NULL DEFAULT 1,
+             updated_by TEXT NOT NULL DEFAULT '',
+             updated_at INTEGER NOT NULL DEFAULT 0
+         );
+
+         CREATE TABLE IF NOT EXISTS dispatch_proposals (
+             id TEXT PRIMARY KEY,
+             project_key TEXT NOT NULL,
+             task_id TEXT NOT NULL,
+             proposer TEXT NOT NULL,
+             goal TEXT NOT NULL,
+             assignee TEXT NOT NULL,
+             verifier TEXT NOT NULL DEFAULT '',
+             scope_json TEXT NOT NULL,
+             acceptance_json TEXT NOT NULL,
+             depends_on_json TEXT NOT NULL DEFAULT '[]',
+             forbidden_json TEXT NOT NULL DEFAULT '[]',
+             artifacts_json TEXT NOT NULL DEFAULT '[]',
+             schedule_json TEXT,
+             reason TEXT NOT NULL DEFAULT '',
+             status TEXT NOT NULL CHECK(status IN ('pending','dispatched','discarded')),
+             created_at INTEGER NOT NULL,
+             decided_at INTEGER,
+             decided_by TEXT,
+             UNIQUE(project_key, task_id)
+         );
+         CREATE INDEX IF NOT EXISTS idx_dispatch_proposals_project
+             ON dispatch_proposals(project_key, status, created_at);
+
+         CREATE TABLE IF NOT EXISTS dispatch_audit (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             project_key TEXT NOT NULL,
+             actor TEXT NOT NULL,
+             action TEXT NOT NULL,
+             task_id TEXT,
+             detail_json TEXT NOT NULL DEFAULT '{}',
+             created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_dispatch_audit_project
+             ON dispatch_audit(project_key, id DESC);
+
          CREATE TABLE IF NOT EXISTS agents (
              id TEXT PRIMARY KEY,
              owner_user_id TEXT NOT NULL,
@@ -1833,6 +2377,35 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
          CREATE INDEX IF NOT EXISTS idx_peers_owner ON peers(owner_user_id);",
     )
     .map_err(|e| format!("init auth schema: {e}"))
+}
+
+fn row_to_dispatch_proposal(row: &rusqlite::Row<'_>) -> rusqlite::Result<DispatchProposalRecord> {
+    let scope_raw: String = row.get(7)?;
+    let acceptance_raw: String = row.get(8)?;
+    let depends_raw: String = row.get(9)?;
+    let forbidden_raw: String = row.get(10)?;
+    let artifacts_raw: String = row.get(11)?;
+    let schedule_raw: Option<String> = row.get(12)?;
+    Ok(DispatchProposalRecord {
+        id: row.get(0)?,
+        project_key: row.get(1)?,
+        task_id: row.get(2)?,
+        proposer: row.get(3)?,
+        goal: row.get(4)?,
+        assignee: row.get(5)?,
+        verifier: row.get(6)?,
+        scope: serde_json::from_str(&scope_raw).unwrap_or_default(),
+        acceptance: serde_json::from_str(&acceptance_raw).unwrap_or_default(),
+        depends_on: serde_json::from_str(&depends_raw).unwrap_or_default(),
+        forbidden: serde_json::from_str(&forbidden_raw).unwrap_or_default(),
+        artifacts: serde_json::from_str(&artifacts_raw).unwrap_or_default(),
+        schedule: schedule_raw.and_then(|s| serde_json::from_str(&s).ok()),
+        reason: row.get(13)?,
+        status: row.get(14)?,
+        created_at: row.get(15)?,
+        decided_at: row.get(16)?,
+        decided_by: row.get(17)?,
+    })
 }
 
 fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {

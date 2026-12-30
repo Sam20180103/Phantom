@@ -4,6 +4,7 @@ import {
   isTaskCardExpanded,
   RoomV2TaskList,
   resolveTaskFilter,
+  taskDraftFromMessage,
 } from "@/features/room/components/RoomV2TaskList";
 import type { PrincipalV2, TaskView } from "@/features/room/lib/roomV2";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -654,5 +655,122 @@ describe("RoomV2TaskList RV2-03 UI", () => {
     expect(
       buildVerifierSuggestions(["node10/agy", "oraclevm/agy"], adminHuman),
     ).toEqual(["admin", "node10/agy", "oraclevm/agy"]);
+  });
+});
+
+describe("Room task drafts", () => {
+  const ref = { epoch: "ep-1", seq: 42 };
+  const saved = {
+    room: "main",
+    assignee: "remote/agy2",
+    goal: "Check records",
+    scope: ["backend/test.go"],
+    acceptance: ["Verify records", "Report failures"],
+  };
+  function render(data: unknown) {
+    return renderToStaticMarkup(
+      <RoomV2TaskList
+        roomId="main"
+        workspaceId="/project"
+        tasks={[]}
+        principal={{
+          principal_id: "admin",
+          kind: "human",
+          scopes: ["task:write", "task:verify"],
+        }}
+        assignees={["other/agy", saved.assignee]}
+        draftSourceMessage={taskDraftFromMessage(
+          ref,
+          "Chat text",
+          saved.assignee,
+          "main",
+          data,
+        )}
+        onDispatch={vi.fn(async () => null)}
+      />,
+    );
+  }
+  it("prefills an editable linked task and keeps verification independent", () => {
+    const html = render(saved);
+    for (const value of [
+      "Check records",
+      "remote/agy2",
+      "backend/test.go",
+      "Verify records, Report failures",
+      "admin",
+    ]) {
+      expect(html).toContain(`value="${value}"`);
+    }
+    expect(html).not.toMatch(
+      /<button[^>]* disabled=""[^>]*>Create &amp; Dispatch/,
+    );
+    expect(html).toContain("Source chat #42");
+  });
+  it("blocks incomplete or mismatched drafts before submission", () => {
+    for (const data of [
+      undefined,
+      { ...saved, scope: [] },
+      { ...saved, acceptance: [", "] },
+      { ...saved, room: "elsewhere" },
+      { ...saved, assignee: "other/agy" },
+    ]) {
+      const html = render(data);
+      expect(html).toContain("Enter at least one scope path.");
+      expect(html).toContain("Enter at least one acceptance criterion.");
+      expect(html).toMatch(
+        /<button[^>]* disabled=""[^>]*>Create &amp; Dispatch/,
+      );
+      expect(html).not.toContain("backend/test.go");
+    }
+  });
+
+  it("displays independent Created, Delivery, Claimed, and Verified statuses on expanded cards", () => {
+    const task: TaskView = {
+      ...baseTask,
+      task_id: "RV21-STAGES",
+      stage: "in_progress",
+      deliveries: [
+        {
+          delivery_id: "abcdef1234567890",
+          attempt: 1,
+          recipient: "node10/agy",
+          state: "unknown",
+          events: ["registered", "unknown"],
+          retry_count: 0,
+          last_at: "2026-12-30T12:00:00Z",
+        },
+      ],
+      verification: {
+        verdict: "return",
+        verified_by: "admin",
+        verified_at: "2026-12-30T12:05:00Z",
+        evidence: ["narrow check"],
+        reason: "Wrap controls",
+      },
+    };
+    const html = renderToStaticMarkup(
+      <RoomV2TaskList
+        roomId="main"
+        workspaceId="/opt/projects/phantomv1.5"
+        tasks={[task]}
+        principal={{
+          principal_id: "admin",
+          kind: "human",
+          scopes: ["chat", "task:write", "task:verify"],
+        }}
+        assignees={["node10/agy"]}
+        focusedTaskId={task.task_id}
+        onDispatch={vi.fn(async () => null)}
+      />,
+    );
+
+    expect(html).toContain('aria-label="Independent task lifecycle statuses"');
+    expect(html).toContain(">Created<");
+    expect(html).toContain(">Delivery<");
+    expect(html).toContain(">Unknown<");
+    expect(html).toContain(">Claimed<");
+    expect(html).toContain(">In progress<");
+    expect(html).toContain(">Verified<");
+    expect(html).toContain(">Returned<");
   });
 });

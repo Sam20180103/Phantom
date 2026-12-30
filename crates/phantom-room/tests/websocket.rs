@@ -619,7 +619,7 @@ async fn websocket_rv2_06_telemetry_context_pause_and_collaboration() {
         "main".into(),
         dir.path().to_path_buf(),
         vec![],
-        Some(dynamic),
+        Some(dynamic.clone()),
     )
     .unwrap();
     let svc_a = svc.clone();
@@ -712,6 +712,18 @@ async fn websocket_rv2_06_telemetry_context_pause_and_collaboration() {
     let rec = next(&mut ws_alice, "schedule_recommendation").await;
     assert_eq!(rec["result"], "ok");
     assert_eq!(rec["recommendation"]["reassign_allowed"], true);
+    // A fresh quota report alone cannot grant task execution.
+    assert_eq!(rec["recommendation"]["candidates"], json!([]));
+    assert_eq!(rec["recommendation"]["excluded"][0]["reason"], "offline_or_unauthorized");
+    let mut worker = dynamic.resolve_identity(&tok_b).unwrap();
+    worker.principal.scopes.push(Scope::Write);
+    dynamic.insert(&tok_b, worker);
+    send(
+        &mut ws_alice,
+        json!({"kind": "schedule.recommend", "request_id": "sch-2", "task_id": "T-CTX"}),
+    )
+    .await;
+    let rec = next(&mut ws_alice, "schedule_recommendation").await;
     assert_eq!(rec["recommendation"]["candidates"][0]["principal_id"], "oraclevm/agy");
 
     send(

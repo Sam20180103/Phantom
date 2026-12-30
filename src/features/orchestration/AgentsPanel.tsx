@@ -416,14 +416,44 @@ function StepLine({ step }: { step: OrchestrationStep }) {
     case "dispatch":
       return (
         <span>
-          {tag("→ dispatch", "text-primary")}
+          {tag("dispatch", "text-primary")}
           <b>{step.agent}</b>: {step.task}
         </span>
       );
+    case "dispatch_task":
+      return (
+        <span>
+          {tag(`task ${step.taskId}`, "text-emerald-400")}
+          <b>{step.assignee}</b>: {step.goal}
+        </span>
+      );
+    case "stage":
+      return (
+        <span>
+          {tag(`staged ${step.taskId}`, "text-amber-400")}
+          <b>{step.assignee}</b>: {step.goal}
+        </span>
+      );
+    case "manage_task":
+      return (
+        <span>
+          {tag(`${step.action} ${step.taskId}`, "text-blue-400")}
+          {step.detail ?? ""}
+        </span>
+      );
+    case "decision":
+      return (
+        <span>
+          {tag(`decision ${step.decisionId}`, "text-amber-400")}
+          on {step.taskId} (needs human approval)
+        </span>
+      );
+    case "roster":
+      return <span>{tag("inspect executors", "text-muted-foreground")}</span>;
     case "nudge":
       return (
         <span>
-          {tag("↷ nudge", "text-primary")}
+          {tag("nudge", "text-primary")}
           <b>{step.agent}</b>: {step.message}
         </span>
       );
@@ -435,16 +465,16 @@ function StepLine({ step }: { step: OrchestrationStep }) {
         </span>
       );
     case "list":
-      return <span>{tag("list agents", "text-muted-foreground")}</span>;
+      return <span>{tag("list tasks", "text-muted-foreground")}</span>;
     case "finish":
       return (
         <span>
-          {tag("✓ finish", "text-green-500")}
+          {tag("finish", "text-green-500")}
           {step.summary}
         </span>
       );
     case "stopped":
-      return <span className="text-destructive">■ stopped</span>;
+      return <span className="text-destructive">stopped</span>;
     case "note":
       return <span className="text-muted-foreground">{step.text}</span>;
   }

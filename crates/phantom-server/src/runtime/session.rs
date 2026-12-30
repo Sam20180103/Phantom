@@ -263,6 +263,8 @@ pub struct Connection {
     /// posted, and needs the workspace config to fetch remote references.
     pub app: Arc<crate::AppState>,
     fs_sink: FsSink,
+    /// Authenticated username for this WebSocket session (used for Room v2 policy checks).
+    username: Option<String>,
     /// Set by `orchestrate_stop` to break a running orchestration loop. One per
     /// connection: a connection runs at most one orchestration at a time.
     orchestrator_cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -331,7 +333,7 @@ impl Connection {
                 state.credentials.clone(),
                 state.config.room.post_url.clone(),
                 state.config.room.ca.clone(),
-                username,
+                username.clone(),
             )),
             registry: state.registry.clone(),
             secrets: state.secrets.clone(),
@@ -345,6 +347,7 @@ impl Connection {
                 tx: tx.clone(),
                 index: state.file_index.clone(),
             },
+            username,
             orchestrator_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             tx,
         }
@@ -752,6 +755,16 @@ impl Connection {
             }
         };
 
+        if self.app.room_v2.is_some()
+            && !self.app.peer_link.is_configured()
+            && !self.app.config.room.peer_only
+            && self.app.config.room.bootstrap_dispatch.is_none()
+        {
+            return self
+                .run_room_orchestration(&goal, root_path, &config, &key, req)
+                .await;
+        }
+
         let roster = self.roster_text(root_path).await?;
         let tools = crate::agents::orchestrator::tools();
         let mut messages = vec![
@@ -800,6 +813,320 @@ impl Connection {
         }
         self.orch_emit(req, "note", serde_json::json!({"text": "reached step limit"}));
         Ok(serde_json::json!({"status": "max_steps"}))
+    }
+
+    async fn run_room_orchestration(
+        &self,
+        goal: &str,
+        root: &std::path::Path,
+        config: &crate::agents::orchestrator::OrchestratorConfig,
+        key: &str,
+        req: u64,
+    ) -> Result<serde_json::Value, String> {
+        use std::sync::atomic::Ordering;
+
+        let owner = self
+            .username
+            .as_deref()
+            .filter(|u| self.app.credentials.is_active_admin_username(u))
+            .ok_or("Hub admin session is required for Room v2 orchestration")?
+            .to_string();
+
+        let policy = crate::room::dispatch::effective_project_policy(&self.app)
+            .map_err(|_| "Room v2 project policy is unavailable")?;
+        if matches!(
+            policy.effective_mode,
+            phantom_room::DispatchMode::Manual | phantom_room::DispatchMode::Unknown
+        ) {
+            self.orch_emit(
+                req,
+                "note",
+                serde_json::json!({
+                    "text": "Hub dispatch policy is Manual. Switch to Batch Confirm or Automatic in Settings or Room Policy to run autonomous dispatch."
+                }),
+            );
+            return Ok(serde_json::json!({"status": "blocked_manual"}));
+        }
+
+        let mode_label = crate::room::dispatch::mode_str(policy.effective_mode);
+        let roster_val =
+            crate::room::dispatch::list_executors_with_telemetry(&self.app, &owner, None).await?;
+        let roster_json =
+            serde_json::to_string_pretty(&roster_val).unwrap_or_else(|_| roster_val.to_string());
+        let tools = crate::agents::orchestrator::room_tools(mode_label);
+        let mut messages = vec![
+            serde_json::json!({
+                "role": "system",
+                "content": crate::agents::orchestrator::room_system_prompt(
+                    mode_label,
+                    &policy.ctx.project_id,
+                    &roster_json
+                )
+            }),
+            serde_json::json!({"role": "user", "content": goal}),
+        ];
+
+        // Autonomous orchestrator brain never receives Scope::Approve; high-risk
+        // decision cards always require explicit human approval in the UI.
+        let actor = phantom_room::Principal {
+            principal_id: owner.clone(),
+            kind: phantom_room::Kind::Human,
+            scopes: vec![
+                phantom_room::Scope::Chat,
+                phantom_room::Scope::Write,
+                phantom_room::Scope::Verify,
+            ],
+        };
+        let client = reqwest::Client::new();
+        self.orchestrator_cancel.store(false, Ordering::SeqCst);
+        const MAX_STEPS: usize = 20;
+
+        for step in 0..MAX_STEPS {
+            if self.orchestrator_cancel.load(Ordering::SeqCst) {
+                self.orch_emit(req, "stopped", serde_json::json!({}));
+                return Ok(serde_json::json!({"status": "stopped", "steps": step}));
+            }
+            let live_policy = crate::room::dispatch::effective_project_policy(&self.app)
+                .map_err(|_| "Room v2 project policy is unavailable")?;
+            if matches!(
+                live_policy.effective_mode,
+                phantom_room::DispatchMode::Manual | phantom_room::DispatchMode::Unknown
+            ) {
+                self.orch_emit(
+                    req,
+                    "note",
+                    serde_json::json!({"text": "Dispatch policy switched to Manual; orchestration halted."}),
+                );
+                self.orch_emit(req, "stopped", serde_json::json!({}));
+                return Ok(serde_json::json!({"status": "stopped_manual", "steps": step}));
+            }
+
+            let a =
+                crate::agents::orchestrator::call(&client, config, key, &messages, &tools).await?;
+            messages.push(a.message.clone());
+
+            if a.tool_calls.is_empty() {
+                self.orch_emit(req, "note", serde_json::json!({"text": a.content}));
+                return Ok(serde_json::json!({"status": "done", "reason": "no_tool_call"}));
+            }
+            for call in a.tool_calls {
+                if call.name == "finish" {
+                    let summary = call
+                        .arguments
+                        .get("summary")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    self.orch_emit(req, "finish", serde_json::json!({"summary": summary}));
+                    return Ok(serde_json::json!({"status": "finished", "summary": summary}));
+                }
+                let result = self
+                    .exec_room_orch_tool(&call, &actor, &owner, &live_policy.ctx.project_id, root, req)
+                    .await;
+                let content = match &result {
+                    Ok(s) => s.clone(),
+                    Err(e) => format!("error: {e}"),
+                };
+                messages.push(serde_json::json!({
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "content": content,
+                }));
+            }
+        }
+        self.orch_emit(req, "note", serde_json::json!({"text": "reached step limit"}));
+        Ok(serde_json::json!({"status": "max_steps"}))
+    }
+
+    async fn exec_room_orch_tool(
+        &self,
+        call: &crate::agents::orchestrator::ToolCall,
+        actor: &phantom_room::Principal,
+        owner: &str,
+        project_id: &str,
+        root: &std::path::Path,
+        req: u64,
+    ) -> Result<String, String> {
+        let arg = |k: &str| call.arguments.get(k).and_then(|v| v.as_str()).unwrap_or("");
+        match call.name.as_str() {
+            "list_executors" => {
+                let tid = arg("task_id");
+                let tid_opt = if tid.trim().is_empty() { None } else { Some(tid) };
+                self.orch_emit(req, "roster", serde_json::json!({}));
+                let val = crate::room::dispatch::list_executors_with_telemetry(
+                    &self.app, owner, tid_opt,
+                )
+                .await?;
+                Ok(val.to_string())
+            }
+            "dispatch_room_task" => {
+                let spec: crate::room::dispatch::DynamicTaskSpec =
+                    serde_json::from_value(call.arguments.clone())
+                        .map_err(|e| format!("invalid dispatch_room_task args: {e}"))?;
+                let res =
+                    crate::room::dispatch::dispatch_or_stage_task(&self.app, actor, owner, spec)
+                        .await?;
+                let kind = if res["mode"] == "batch" {
+                    "stage"
+                } else {
+                    "dispatch_task"
+                };
+                self.orch_emit(
+                    req,
+                    kind,
+                    serde_json::json!({
+                        "taskId": res["task_id"],
+                        "assignee": res["assignee"],
+                        "goal": arg("goal"),
+                    }),
+                );
+                Ok(res.to_string())
+            }
+            "list_room_tasks" => {
+                self.orch_emit(req, "list", serde_json::json!({}));
+                let svc = self
+                    .app
+                    .room_v2
+                    .as_ref()
+                    .ok_or("Room v2 unavailable")?;
+                let (tasks, _, _) =
+                    crate::room::mcp::load_agent_tasks(svc, actor, 0).await?;
+                let filtered: Vec<_> = tasks
+                    .into_iter()
+                    .filter(|t| t.workspace_id.as_deref() == Some(project_id))
+                    .collect();
+                Ok(serde_json::to_string(&filtered).unwrap_or_else(|_| "[]".into()))
+            }
+            "manage_room_task" => {
+                let task_id = arg("task_id").trim().to_string();
+                let act = arg("action").trim().to_ascii_lowercase();
+                let action = match act.as_str() {
+                    "retry" => crate::room::dispatch::TaskManageAction::Retry {
+                        task_id: task_id.clone(),
+                    },
+                    "reassign" => crate::room::dispatch::TaskManageAction::Reassign {
+                        task_id: task_id.clone(),
+                        assignee: call
+                            .arguments
+                            .get("assignee")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned),
+                        reason: arg("reason").to_string(),
+                        force_reopen: call
+                            .arguments
+                            .get("force_reopen")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                    },
+                    "cancel" => crate::room::dispatch::TaskManageAction::Cancel {
+                        task_id: task_id.clone(),
+                        reason: arg("reason").to_string(),
+                    },
+                    "verify" => crate::room::dispatch::TaskManageAction::Verify {
+                        task_id: task_id.clone(),
+                        verdict: arg("verdict").to_string(),
+                        evidence: call
+                            .arguments
+                            .get("evidence")
+                            .and_then(|v| v.as_array())
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|x| x.as_str().map(ToOwned::to_owned))
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        reason: call
+                            .arguments
+                            .get("reason")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned),
+                    },
+                    other => return Err(format!("unsupported manage action {other}")),
+                };
+                let res =
+                    crate::room::dispatch::manage_dispatched_task(&self.app, actor, owner, action)
+                        .await?;
+                self.orch_emit(
+                    req,
+                    "manage_task",
+                    serde_json::json!({
+                        "action": act,
+                        "taskId": task_id,
+                        "detail": res["result"],
+                    }),
+                );
+                Ok(res.to_string())
+            }
+            "propose_decision" => {
+                let svc = self
+                    .app
+                    .room_v2
+                    .as_ref()
+                    .ok_or("Room v2 unavailable")?;
+                let task_id = arg("task_id").trim().to_string();
+                let (tasks, _, _) =
+                    crate::room::mcp::load_agent_tasks(svc, actor, 0).await?;
+                let task = tasks
+                    .iter()
+                    .find(|t| t.task_id == task_id)
+                    .ok_or_else(|| format!("task {task_id:?} not found"))?;
+                let mut bytes = [0u8; 6];
+                getrandom::fill(&mut bytes).expect("system RNG unavailable");
+                let decision_id = format!(
+                    "dec_{}",
+                    bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+                );
+                let cmd = serde_json::json!({
+                    "v": 2,
+                    "room_id": svc.room(),
+                    "task_id": task_id,
+                    "kind": "decision.open",
+                    "expected_version": task.version,
+                    "request_id": format!("orch-dec:{decision_id}"),
+                    "data": {
+                        "decision_id": decision_id,
+                        "revision": 1,
+                        "category": call.arguments.get("category").and_then(|v| v.as_str()).unwrap_or("scope"),
+                        "subject_ref": task_id,
+                        "background": arg("background"),
+                        "choices": call.arguments.get("choices").cloned().unwrap_or_else(|| serde_json::json!([])),
+                        "recommended": arg("recommended"),
+                        "rationale": arg("rationale"),
+                        "no_action": "Task stays blocked until human admin resolves this decision.",
+                        "evidence": ["Proposed by orchestrator"],
+                        "approvers": [owner],
+                        "blocks": [task_id],
+                    }
+                });
+                let resp = svc
+                    .apply_write(actor, cmd, false)
+                    .await
+                    .map_err(|e| format!("propose decision failed: {e}"))?;
+                self.orch_emit(
+                    req,
+                    "decision",
+                    serde_json::json!({"taskId": task_id, "decisionId": decision_id}),
+                );
+                Ok(resp.to_string())
+            }
+            "read_handoff" => {
+                let file = arg("file");
+                self.orch_emit(req, "read", serde_json::json!({"file": file}));
+                if let Some((peer, name)) = file.split_once(':') {
+                    crate::room::peer::resolve_ref(
+                        &self.app,
+                        crate::room::Ref::Handoff {
+                            peer: peer.to_string(),
+                            file: name.to_string(),
+                        },
+                    )
+                    .await
+                } else {
+                    read_handoff_file(root, file)
+                }
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
     }
 
     /// Agent roster as prompt text: `- name (role) [running|idle]`.

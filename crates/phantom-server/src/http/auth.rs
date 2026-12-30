@@ -151,6 +151,33 @@ pub fn request_base_url(state: &AppState, headers: &HeaderMap) -> String {
     state.config.room.post_url.clone()
 }
 
+// Hyper exposes HTTP/2 :authority in the URI, not necessarily as a Host header.
+// Normalize before extracting headers. Never derive the host from Origin or proxy headers.
+fn normalize_h2_host(req: &mut Request) -> Result<(), StatusCode> {
+    if req.version() != axum::http::Version::HTTP_2 {
+        return Ok(());
+    }
+    let authority = req.uri().authority().ok_or(StatusCode::BAD_REQUEST)?.as_str();
+    if authority.contains('@') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let mut hosts = req.headers().get_all(header::HOST).iter();
+    if let Some(host) = hosts.next() {
+        if hosts.next().is_some() || !host.as_bytes().eq_ignore_ascii_case(authority.as_bytes()) {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+    } else {
+        let host = authority.parse().map_err(|_| StatusCode::BAD_REQUEST)?;
+        req.headers_mut().insert(header::HOST, host);
+    }
+    Ok(())
+}
+
+pub async fn normalize_authority(mut req: Request, next: Next) -> Result<Response, StatusCode> {
+    normalize_h2_host(&mut req)?;
+    Ok(next.run(req).await)
+}
+
 /// Checks whether the `Origin` header strictly matches the request's `Host`
 /// header to prevent cross-site WebSocket hijacking (CSWSH) on cookie-preauth
 /// WebSocket upgrades.
@@ -1442,6 +1469,26 @@ mod tests {
         s.revoke_user(&alice.id);
         assert!(s.is_valid(&a));
         assert!(!s.is_valid(&b));
+    }
+
+    #[test]
+    fn h2_origin_uses_request_authority_and_rejects_conflicts() {
+        let mut req = Request::builder()
+            .method("POST")
+            .version(axum::http::Version::HTTP_2)
+            .uri("https://100.64.0.10:8099/api/room/dispatch-policy")
+            .header(header::ORIGIN, "https://100.64.0.10:8099")
+            .body(Body::empty())
+            .unwrap();
+        assert!(!is_same_origin(req.headers(), true));
+        normalize_h2_host(&mut req).unwrap();
+        assert!(is_same_origin(req.headers(), true));
+        for origin in ["https://100.64.0.10", "http://100.64.0.10:8099", "https://other.invalid"] {
+            req.headers_mut().insert(header::ORIGIN, origin.parse().unwrap());
+            assert!(!is_same_origin(req.headers(), true));
+        }
+        req.headers_mut().insert(header::HOST, "other.invalid".parse().unwrap());
+        assert_eq!(normalize_h2_host(&mut req), Err(StatusCode::BAD_REQUEST));
     }
 
     #[test]

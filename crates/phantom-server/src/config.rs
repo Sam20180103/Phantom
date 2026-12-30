@@ -52,6 +52,9 @@ struct RoomFile {
     /// Workspace root the room reads handoff files from and writes fetched
     /// remote ones into. Without a browser there is no `cwd` to infer it from.
     workspace: Option<PathBuf>,
+    #[serde(default)]
+    schedule_profiles: Vec<phantom_room::schedule::CandidateProfile>,
+    bootstrap_dispatch: Option<BootstrapDispatch>,
     /// Run as nothing but a room peer: no web UI, no editor, and the only
     /// listener is a loopback one for agents to post through.
     peer_only: Option<bool>,
@@ -126,6 +129,30 @@ pub enum PtyBackend {
     Rmux,
 }
 
+#[derive(Debug, Deserialize, serde::Serialize, Clone)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct BootstrapDispatch {
+    #[serde(default)]
+    pub project_id: Option<phantom_room::ProjectId>,
+    pub registration_id: String,
+    pub room: String,
+    pub workspace: PathBuf,
+    pub starts_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub tasks: std::collections::BTreeMap<String, BootstrapTask>,
+}
+
+#[derive(Debug, Deserialize, serde::Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct BootstrapTask {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<phantom_room::schedule::TaskScheduleContext>,
+    pub assignee: String,
+    pub goal: String,
+    pub scope: Vec<String>,
+    pub acceptance: Vec<String>,
+}
+
 /// The room's server-side settings. All device, peer, and agent credentials
 /// live in SQLite `auth.db` and `peer.json` rather than static YAML token maps.
 #[derive(Debug, Clone)]
@@ -136,6 +163,8 @@ pub struct Room {
     /// rather than configured, so it cannot drift from where the server listens.
     pub post_url: String,
     pub workspace: Option<PathBuf>,
+    pub schedule_profiles: Vec<phantom_room::schedule::CandidateProfile>,
+    pub bootstrap_dispatch: Option<BootstrapDispatch>,
     /// Serve nothing but the room. The machine hosts agents for someone else's
     /// room and has no use for the web UI.
     pub peer_only: bool,
@@ -210,6 +239,8 @@ impl Default for Room {
             peer: crate::room::LOCAL_PEER.into(),
             post_url: "http://127.0.0.1:8099".into(),
             workspace: None,
+            schedule_profiles: vec![],
+            bootstrap_dispatch: None,
             peer_only: false,
             auto_start: false,
             assistant: None,
@@ -398,6 +429,8 @@ impl Config {
                 room_post_url(addr, tls.is_some())
             },
             workspace: rf.workspace,
+            schedule_profiles: rf.schedule_profiles,
+            bootstrap_dispatch: rf.bootstrap_dispatch,
             peer_only,
             auto_start: rf.auto_start.unwrap_or(false),
             peek: rf.peek.unwrap_or(false),

@@ -1,8 +1,8 @@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WindowControls } from "@/components/WindowControls";
-import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import type { SettingsTab } from "@/features/settings/openSettingsWindow";
 import { usePreferencesStore } from "@/features/settings/preferences";
+import { IS_MAC, USE_CUSTOM_WINDOW_CONTROLS } from "@/lib/platform";
 import {
   AiScanIcon,
   InformationCircleIcon,
@@ -131,7 +131,7 @@ export function SettingsApp() {
           className="flex-1 items-center"
           data-tauri-drag-region
         >
-          <TabsList className="mx-auto h-7 bg-muted/40 px-2">
+          <TabsList className="mx-auto h-7 max-w-full overflow-x-auto bg-muted/40 px-2">
             {TABS.map((t) => (
               <TabsTrigger
                 key={t.id}
@@ -147,7 +147,7 @@ export function SettingsApp() {
         {USE_CUSTOM_WINDOW_CONTROLS && <WindowControls closeOnly />}
       </header>
 
-      <main className="min-h-0 flex-1 overflow-y-auto px-8 pt-6 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <main className="min-h-0 flex-1 overflow-y-auto px-3 pt-5 pb-7 [-ms-overflow-style:none] [scrollbar-width:none] sm:px-8 sm:pt-6 [&::-webkit-scrollbar]:hidden">
         <div className="mx-auto w-full max-w-160">
           {ActiveSection && <ActiveSection />}
         </div>

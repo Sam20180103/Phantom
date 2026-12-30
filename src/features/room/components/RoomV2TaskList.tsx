@@ -1,3 +1,5 @@
+import { TaskLifecycleBadges } from "@/features/room/components/RoomDispatchPolicyPanel";
+import { deriveTaskLifecycleStatus } from "@/features/room/lib/dispatchPolicyApi";
 import {
   type AgentTelemetryView,
   buildCollaborationArbitrateCommand,
@@ -38,6 +40,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 export type DraftSourceMessage = {
   ref: SourceMessageRef;
   previewText: string;
+  assignee?: string;
+  scope?: string;
+  acceptance?: string;
 };
 
 type Props = {
@@ -169,6 +174,43 @@ function parseList(raw: string): string[] {
     .filter(Boolean);
 }
 
+export function taskDraftFromMessage(
+  ref: SourceMessageRef,
+  text: string,
+  assignee: string | undefined,
+  room: string,
+  saved?: unknown,
+): DraftSourceMessage {
+  const draft: DraftSourceMessage = {
+    ref,
+    previewText: text.slice(0, 160),
+    assignee,
+  };
+  if (!saved || typeof saved !== "object" || !assignee) return draft;
+  const data = saved as Record<string, unknown>;
+  if (data.room !== room || data.assignee !== assignee) return draft;
+  const validList = (list: unknown): list is string[] =>
+    Array.isArray(list) &&
+    list.length > 0 &&
+    list.every(
+      (item) =>
+        typeof item === "string" && item.trim() && !/[,\r\n]/.test(item),
+    );
+  if (
+    typeof data.goal !== "string" ||
+    !data.goal.trim() ||
+    !validList(data.scope) ||
+    !validList(data.acceptance)
+  )
+    return draft;
+  return {
+    ...draft,
+    previewText: data.goal,
+    scope: data.scope.join(", "),
+    acceptance: data.acceptance.join(", "),
+  };
+}
+
 export function RoomV2TaskList({
   roomId,
   workspaceId,
@@ -196,15 +238,23 @@ export function RoomV2TaskList({
   );
 
   const [creating, setCreating] = useState(Boolean(draftSourceMessage));
-  const [goal, setGoal] = useState(
-    draftSourceMessage ? draftSourceMessage.previewText.slice(0, 160) : "",
-  );
+  const [goal, setGoal] = useState(draftSourceMessage?.previewText ?? "");
   const [assigneeInput, setAssigneeInput] = useState("");
   const [assigneeTouched, setAssigneeTouched] = useState(false);
-  const assignee = assigneeTouched ? assigneeInput : defaultAssignee;
-  const [verifier, setVerifier] = useState("");
-  const [scope, setScope] = useState("");
-  const [acceptance, setAcceptance] = useState("");
+  const assignee = assigneeTouched
+    ? assigneeInput
+    : (draftSourceMessage?.assignee ?? defaultAssignee);
+  const [verifier, setVerifier] = useState(
+    draftSourceMessage &&
+      principal?.kind === "human" &&
+      principal.scopes.includes("task:verify")
+      ? principal.principal_id
+      : "",
+  );
+  const [scope, setScope] = useState(draftSourceMessage?.scope ?? "");
+  const [acceptance, setAcceptance] = useState(
+    draftSourceMessage?.acceptance ?? "",
+  );
   const [collabMode, setCollabMode] = useState<CollaborationMode>("solo");
   const [collabDetail, setCollabDetail] = useState("");
   const [sourceMessage, setSourceMessage] = useState<SourceMessageRef | null>(
@@ -294,6 +344,8 @@ export function RoomV2TaskList({
     {},
   );
 
+  const missingScope = parseList(scope).length === 0;
+  const missingAcceptance = parseList(acceptance).length === 0;
   const canCreate = Boolean(principal?.scopes.includes("task:write"));
   const sameExecutorAndVerifier =
     verifier.trim().length > 0 && verifier.trim() === assignee.trim();
@@ -305,7 +357,8 @@ export function RoomV2TaskList({
     const trimmedGoal = goal.trim();
     const trimmedAssignee = assignee.trim();
     const trimmedVerifier = verifier.trim();
-    if (!trimmedGoal || !trimmedAssignee) return;
+    if (!trimmedGoal || !trimmedAssignee || missingScope || missingAcceptance)
+      return;
     if (trimmedVerifier && trimmedVerifier === trimmedAssignee) {
       setCreateError("Verifier must be different from assignee.");
       return;
@@ -752,7 +805,7 @@ export function RoomV2TaskList({
         ))}
       </datalist>
 
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
           Explicit Tasks ({tasks.length})
         </span>
@@ -773,7 +826,7 @@ export function RoomV2TaskList({
       {tasks.length > 0 && (
         <fieldset
           aria-label="Task status filter"
-          className="m-0 flex items-center gap-1 border-0 p-0"
+          className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
         >
           {(
             [
@@ -890,11 +943,13 @@ export function RoomV2TaskList({
               htmlFor="task-scope"
               className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
             >
-              Scope (comma-separated paths)
+              Scope * (comma-separated paths)
             </label>
             <input
               id="task-scope"
               aria-label="Task scope"
+              required
+              aria-invalid={missingScope}
               value={scope}
               onChange={(e) => setScope(e.target.value)}
               placeholder="Allowed scope (comma-separated paths)"
@@ -906,11 +961,13 @@ export function RoomV2TaskList({
               htmlFor="task-acceptance"
               className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground"
             >
-              Acceptance Criteria (comma-separated)
+              Acceptance Criteria * (comma-separated)
             </label>
             <input
               id="task-acceptance"
               aria-label="Task acceptance"
+              required
+              aria-invalid={missingAcceptance}
               value={acceptance}
               onChange={(e) => setAcceptance(e.target.value)}
               placeholder="Acceptance criteria (comma-separated)"
@@ -976,6 +1033,12 @@ export function RoomV2TaskList({
               Verifier must be different from assignee.
             </div>
           )}
+          {(missingScope || missingAcceptance) && (
+            <p role="status" className="text-muted-foreground">
+              {missingScope && "Enter at least one scope path. "}
+              {missingAcceptance && "Enter at least one acceptance criterion."}
+            </p>
+          )}
           {createError && (
             <div
               role="alert"
@@ -990,6 +1053,8 @@ export function RoomV2TaskList({
               disabled={
                 !goal.trim() ||
                 !assignee.trim() ||
+                missingScope ||
+                missingAcceptance ||
                 sameExecutorAndVerifier ||
                 busyId === "create"
               }
@@ -1183,6 +1248,11 @@ export function RoomV2TaskList({
               <span className="font-mono">v{task.version}</span>
             </div>
 
+            <TaskLifecycleBadges
+              status={deriveTaskLifecycleStatus(task)}
+              compact
+            />
+
             {task.linked_messages.length > 0 && (
               <div className="flex flex-wrap items-center gap-1 text-[11px]">
                 <span className="text-muted-foreground">Discussion:</span>
@@ -1229,7 +1299,7 @@ export function RoomV2TaskList({
                   </button>
                 </div>
               ) : (
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     aria-label={`Set verifier for ${task.task_id}`}
                     value={verifierInput}

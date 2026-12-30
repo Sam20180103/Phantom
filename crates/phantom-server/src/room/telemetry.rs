@@ -94,41 +94,18 @@ pub(crate) async fn live_roster_telemetry(state: &Arc<AppState>) -> Vec<Evaluate
         );
     }
 
+    // A managed terminal has both a peer/name address and an owner/name task identity.
     for eph in state.credentials.list_ephemeral_agents() {
-        let avail = map_hook_state(true, state.agents.state(&eph.session_id));
-        map.entry(eph.agent_id.clone()).or_insert_with(|| EvaluatedTelemetry {
-            principal_id: eph.agent_id,
-            peer: eph.owner,
-            availability: avail,
-            quota: QuotaStatus::Unknown,
-            remaining_pct: None,
-            reset_at: None,
-            source: "peer_roster".into(),
-            observed_at: now_iso.clone(),
-            ttl_secs: DEFAULT_TTL_SECS,
-            active_tasks: 0,
-            stale: false,
-        });
-    }
-
-    if let Ok(regs) = state.credentials.list_active_registered_agents() {
-        for reg in regs {
-            map.entry(reg.agent_id.clone()).or_insert_with(|| EvaluatedTelemetry {
-                principal_id: reg.agent_id,
-                peer: reg.owner,
-                availability: Availability::Online,
-                quota: QuotaStatus::Unknown,
-                remaining_pct: None,
-                reset_at: None,
-                source: "peer_roster".into(),
-                observed_at: now_iso.clone(),
-                ttl_secs: DEFAULT_TTL_SECS,
-                active_tasks: 0,
-                stale: false,
-            });
+        if eph.session_id != format!("phantom-agent-{}", eph.name) {
+            continue;
+        }
+        if let Some(mut entry) = map.remove(&format!("{local_peer}/{}", eph.name)) {
+            entry.principal_id.clone_from(&eph.agent_id);
+            map.insert(eph.agent_id, entry);
         }
     }
 
+    // External registrations need fresh self-reported telemetry to enter the schedule.
     for (peer_name, agent) in state.rooms.remote_agents() {
         let id = format!("{peer_name}/{}", agent.name);
         map.insert(
@@ -185,6 +162,9 @@ fn authenticate_telemetry_writer(state: &AppState, headers: &HeaderMap) -> Optio
         return None;
     }
     let session = check_workspace_access(state, headers).ok()?;
+    if !session.role.is_admin() {
+        return None;
+    }
     Some(Principal {
         principal_id: session.username,
         kind: Kind::Human,
@@ -287,5 +267,31 @@ pub async fn get_schedule(
             Json(json!({ "error": err })),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::room::{
+        agent_api::tests::test_app_state,
+        credentials::{AgentVisibility, UserRole},
+    };
+
+    #[tokio::test]
+    async fn registered_name_alone_does_not_make_a_worker_online() {
+        let (app, _guard) = test_app_state(None);
+        let owner = app
+            .credentials
+            .create_user("operator", None, "fixture-pass", UserRole::Admin)
+            .unwrap();
+        let (agent, _) = app
+            .credentials
+            .create_registered_agent(&owner.id, "pilot", "review", AgentVisibility::Team)
+            .unwrap();
+        assert!(!live_roster_telemetry(&app)
+            .await
+            .iter()
+            .any(|entry| entry.principal_id == agent.agent_id));
     }
 }

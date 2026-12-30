@@ -6,7 +6,7 @@
 //!
 //! Security boundary:
 //! - Only `room_post`, `room_history`, `room_tasks`, `room_update_task`, and
-//!   `room_propose_decision` are exposed.
+//!   `room_propose_decision` are generally available. Bootstrap dispatch is opt-in.
 //! - Agents NEVER receive `decision:approve`, `decision.resolve`, PTY, shell,
 //!   or filesystem access.
 //! - Invalid or revoked tokens always fail immediately with HTTP `401`.
@@ -525,7 +525,7 @@ fn agent_v2_principal(agent: &VerifiedAgent, allow_write: bool) -> Principal {
     agent_v2_principal_with_inbox(agent, allow_write, super::inbox::enabled())
 }
 
-async fn load_agent_tasks(
+pub(crate) async fn load_agent_tasks(
     service: &Arc<phantom_room::Service>,
     principal: &Principal,
     after: u64,
@@ -610,7 +610,7 @@ pub async fn handle_get(State(state): State<Arc<AppState>>, headers: HeaderMap) 
         "room": state.rooms.title(),
         "agentId": agent_id,
         "v2Enabled": state.room_v2.is_some() || peer_bridged,
-        "tools": tool_definitions()
+        "tools": agent_tools(&state, &agent)
             .into_iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str).map(ToOwned::to_owned))
             .collect::<Vec<_>>(),
@@ -851,7 +851,7 @@ pub async fn handle_post(
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "instructions": format!(
-                        "Connected to Phantom Room {:?} as {}. Available tools: room_post, room_history, room_tasks, room_update_task, room_propose_decision.",
+                        "Connected to Phantom Room {:?} as {}. Call tools/list to discover authorized operations.",
                         state.rooms.title(),
                         agent.agent_id
                     )
@@ -861,7 +861,7 @@ pub async fn handle_post(
         "ping" => rpc_ok(req.id.unwrap_or(Value::Null), json!({})),
         "tools/list" => rpc_ok(
             req.id.unwrap_or(Value::Null),
-            json!({ "tools": tool_definitions() }),
+            json!({ "tools": agent_tools(&state, &agent) }),
         ),
         "tools/call" => {
             let id = req.id.unwrap_or(Value::Null);
@@ -896,6 +896,9 @@ async fn dispatch_tool(
     match name {
         "room_post" => tool_room_post(state, agent, id, args),
         "room_history" => tool_room_history(state, id, args),
+        "room_roster" => tool_room_roster(state, agent, id, args).await,
+        "room_dispatch_task" => tool_room_dispatch_task(state, agent, id, args).await,
+        "room_manage_task" => tool_room_manage_task(state, agent, id, args).await,
         "room_tasks" => tool_room_tasks(state, agent, id, args).await,
         "room_update_task" => tool_room_update_task(state, agent, id, args).await,
         "room_propose_decision" => tool_room_propose_decision(state, agent, id, args).await,
@@ -973,6 +976,268 @@ fn tool_room_history(state: &Arc<AppState>, id: Value, args: Value) -> Response 
     )
 }
 
+fn bootstrap_grant<'a>(
+    state: &'a AppState,
+    agent: &VerifiedAgent,
+) -> Option<&'a crate::config::BootstrapDispatch> {
+    let grant = super::dispatch::bound_grant(state)?;
+    (!agent.is_ephemeral
+        && grant.registration_id == agent.id
+        && super::dispatch::active(state, grant, "automatic"))
+    .then_some(grant)
+}
+
+fn agent_tools(state: &AppState, agent: &VerifiedAgent) -> Vec<Value> {
+    let mut tools = tool_definitions();
+    if let Some(grant) = bootstrap_grant(state, agent) {
+        tools.push(json!({
+            "name": "room_dispatch_task",
+            "description": "Dispatch one approved task by ID. Repeat the same ID to retry safely.",
+            "inputSchema": {
+                "type":"object", "additionalProperties":false, "required":["task_id"],
+                "properties":{"task_id":{"type":"string","enum":grant.tasks.keys().collect::<Vec<_>>()}}
+            }
+        }));
+        return tools;
+    }
+    if let Ok(policy) = super::dispatch::can_agent_dispatch(state, agent) {
+        if matches!(
+            policy.effective_mode,
+            phantom_room::DispatchMode::Batch | phantom_room::DispatchMode::Automatic
+        ) {
+            tools.push(json!({
+                "name": "room_roster",
+                "description": "Inspect live executors across Hub and paired peers (availability, quota, role, active tasks), current dispatch mode, and optional schedule recommendation.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": { "type": "string", "description": "Optional task ID to compute schedule recommendation for." }
+                    }
+                }
+            }));
+            tools.push(json!({
+                "name": "room_dispatch_task",
+                "description": "Create and dispatch a Room v2 task (Automatic mode) or stage a proposed task for Hub admin batch confirmation (Batch Confirm mode). Pass assignee=\"auto\" to pick the top healthy executor.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["goal", "assignee", "scope", "acceptance"],
+                    "properties": {
+                        "task_id": { "type": "string", "description": "Optional stable task ID (auto-generated if omitted)." },
+                        "goal": { "type": "string", "description": "Concrete task objective." },
+                        "assignee": { "type": "string", "description": "Target executor (<peer>/<agent>, <owner>/<agent>, or \"auto\")." },
+                        "scope": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Allowed files/modules in scope." },
+                        "acceptance": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "Verifiable acceptance criteria." },
+                        "verifier": { "type": "string", "description": "Optional verifier principal (defaults to Hub admin owner)." },
+                        "reason": { "type": "string", "description": "Why this executor was chosen." },
+                        "depends_on": { "type": "array", "items": { "type": "string" } },
+                        "forbidden": { "type": "array", "items": { "type": "string" } },
+                        "artifacts": { "type": "array", "items": { "type": "object" } },
+                        "request_id": { "type": "string" },
+                        "notify": { "type": "boolean", "description": "Notify assignee in Room chat (default true)." }
+                    }
+                }
+            }));
+            tools.push(json!({
+                "name": "room_manage_task",
+                "description": "Track recovery and routine verification on project tasks: retry stalled delivery, reassign (or cancel+reopen with force_reopen=true), cancel, or verify (accept/return with evidence in Automatic mode). Never approves human decisions.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["task_id", "action"],
+                    "properties": {
+                        "task_id": { "type": "string" },
+                        "action": { "type": "string", "enum": ["retry", "reassign", "cancel", "verify"] },
+                        "assignee": { "type": "string", "description": "Target executor for reassign (omit or \"auto\" for schedule recommendation)." },
+                        "reason": { "type": "string", "description": "Required for reassign, cancel, and verify(return)." },
+                        "force_reopen": { "type": "boolean", "description": "Cancel a stalled/in-progress task and create a replacement task on the new executor." },
+                        "verdict": { "type": "string", "enum": ["accept", "return"], "description": "Required for verify." },
+                        "evidence": { "type": "array", "items": { "type": "string" }, "description": "Required verification evidence for verify." }
+                    }
+                }
+            }));
+        }
+    }
+    tools
+}
+
+async fn tool_room_roster(
+    state: &Arc<AppState>,
+    agent: &VerifiedAgent,
+    id: Value,
+    args: Value,
+) -> Response {
+    let task_id = args
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match super::dispatch::list_executors_with_telemetry(state, &agent.owner, task_id).await {
+        Ok(payload) => tool_ok(id, payload),
+        Err(err) => tool_err(id, err),
+    }
+}
+
+async fn tool_room_dispatch_task(
+    state: &Arc<AppState>,
+    agent: &VerifiedAgent,
+    id: Value,
+    args: Value,
+) -> Response {
+    if state.config.room.bootstrap_dispatch.is_some() {
+        return bootstrap_dispatch(state, agent, id, args).await;
+    }
+    if let Err(err) = super::dispatch::can_agent_dispatch(state, agent) {
+        return tool_err(id, err);
+    }
+    let spec: super::dispatch::DynamicTaskSpec = match serde_json::from_value(args) {
+        Ok(spec) => spec,
+        Err(err) => return rpc_err(id, -32602, format!("invalid room_dispatch_task arguments: {err}")),
+    };
+    match super::dispatch::dispatch_or_stage_task(
+        state,
+        &agent_v2_principal(agent, true),
+        &agent.owner,
+        spec,
+    )
+    .await
+    {
+        Ok(resp) => tool_ok(id, resp),
+        Err(err) => tool_err(id, err),
+    }
+}
+
+async fn tool_room_manage_task(
+    state: &Arc<AppState>,
+    agent: &VerifiedAgent,
+    id: Value,
+    args: Value,
+) -> Response {
+    if let Err(err) = super::dispatch::can_agent_dispatch(state, agent) {
+        return tool_err(id, err);
+    }
+    let Some(task_id) = args
+        .get("task_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+    else {
+        return rpc_err(id, -32602, "room_manage_task requires string argument \"task_id\"");
+    };
+    let Some(action_raw) = args.get("action").and_then(Value::as_str) else {
+        return rpc_err(id, -32602, "room_manage_task requires string argument \"action\"");
+    };
+    let normalized = action_raw.trim().to_ascii_lowercase();
+    if matches!(
+        normalized.as_str(),
+        "approve" | "decision:approve" | "decision.resolve" | "resolve"
+    ) {
+        return tool_err(id, "agents are not permitted to approve or resolve human decisions");
+    }
+    let action = match normalized.as_str() {
+        "retry" => super::dispatch::TaskManageAction::Retry { task_id },
+        "reassign" => {
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let assignee = args
+                .get("assignee")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let force_reopen = args
+                .get("force_reopen")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            super::dispatch::TaskManageAction::Reassign {
+                task_id,
+                assignee,
+                reason,
+                force_reopen,
+            }
+        }
+        "cancel" => {
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            super::dispatch::TaskManageAction::Cancel { task_id, reason }
+        }
+        "verify" => {
+            let verdict = args
+                .get("verdict")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let evidence: Vec<String> = args
+                .get("evidence")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let reason = args
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            super::dispatch::TaskManageAction::Verify {
+                task_id,
+                verdict,
+                evidence,
+                reason,
+            }
+        }
+        other => {
+            return rpc_err(
+                id,
+                -32602,
+                format!("unsupported action {other:?}; expected retry, reassign, cancel, or verify"),
+            );
+        }
+    };
+    match super::dispatch::manage_dispatched_task(
+        state,
+        &agent_v2_principal(agent, true),
+        &agent.owner,
+        action,
+    )
+    .await
+    {
+        Ok(resp) => tool_ok(id, resp),
+        Err(err) => tool_err(id, err),
+    }
+}
+
+async fn bootstrap_dispatch(
+    state: &Arc<AppState>,
+    agent: &VerifiedAgent,
+    id: Value,
+    args: Value,
+) -> Response {
+    let _guard = state.credentials.dispatch_lock.lock().await;
+    let Some(grant) = bootstrap_grant(state, agent) else {
+        return tool_err(id, "no active bootstrap grant");
+    };
+    let Some(task_id) = args["task_id"].as_str().filter(|_| args.as_object().is_some_and(|a| a.len() == 1)) else {
+        return rpc_err(id, -32602, "only task_id is accepted");
+    };
+    match super::dispatch::create(
+        state,
+        grant,
+        &agent_v2_principal(agent, true),
+        &agent.owner,
+        task_id,
+    )
+    .await
+    {
+        Ok(resp) => tool_ok(id, resp),
+        Err(err) => tool_err(id, err),
+    }
+}
+
 async fn tool_room_tasks(
     state: &Arc<AppState>,
     agent: &VerifiedAgent,
@@ -985,16 +1250,59 @@ async fn tool_room_tasks(
     let after = args.get("after").and_then(Value::as_u64).unwrap_or(0);
     let principal = agent_v2_principal(agent, false);
     match load_agent_tasks(service, &principal, after).await {
-        Ok((tasks, pending, watermark)) => tool_ok(
-            id,
-            json!({
-                "room": service.room(),
-                "agentId": agent.agent_id,
-                "tasks": tasks,
-                "pending": pending,
-                "watermark": watermark,
-            }),
-        ),
+        Ok((mut tasks, pending, mut watermark)) => {
+            if let Ok(policy) = super::dispatch::can_agent_dispatch(state, agent) {
+                if matches!(
+                    policy.effective_mode,
+                    phantom_room::DispatchMode::Batch | phantom_room::DispatchMode::Automatic
+                ) {
+                    let admin_reader = super::dispatch::human_admin_principal(&agent.owner);
+                    if let Ok((proj_tasks, _, proj_watermark)) =
+                        load_agent_tasks(service, &admin_reader, after).await
+                    {
+                        watermark = watermark.max(proj_watermark);
+                        let mut by_id: BTreeMap<String, ProjectedTask> = tasks
+                            .into_iter()
+                            .map(|t| (t.task_id.clone(), t))
+                            .collect();
+                        for pt in proj_tasks {
+                            if pt.workspace_id.as_deref() == Some(policy.ctx.project_id.as_str())
+                                && !by_id.contains_key(&pt.task_id)
+                            {
+                                let is_blind_reviewer = pt
+                                    .collaboration
+                                    .as_ref()
+                                    .is_some_and(|c| {
+                                        c.get("mode").and_then(Value::as_str)
+                                            == Some("blind_review")
+                                            && c.get("revealed").and_then(Value::as_bool)
+                                                != Some(true)
+                                            && c.get("reviewers")
+                                                .and_then(Value::as_array)
+                                                .is_some_and(|r| {
+                                                    r.iter().any(|x| x == &agent.agent_id)
+                                                })
+                                    });
+                                if !is_blind_reviewer {
+                                    by_id.insert(pt.task_id.clone(), pt);
+                                }
+                            }
+                        }
+                        tasks = by_id.into_values().collect();
+                    }
+                }
+            }
+            tool_ok(
+                id,
+                json!({
+                    "room": service.room(),
+                    "agentId": agent.agent_id,
+                    "tasks": tasks,
+                    "pending": pending,
+                    "watermark": watermark,
+                }),
+            )
+        }
         Err(e) => tool_err(id, e),
     }
 }
@@ -1370,6 +1678,138 @@ async fn tool_room_propose_decision(
 mod tests {
     use super::*;
     use crate::room::credentials::{AgentVisibility, AGENT_SCOPES};
+
+    #[tokio::test]
+    async fn bootstrap_template_dispatches_each_task_once_in_isolated_hub() {
+        use super::super::agent_api::tests::test_app_state;
+        use super::super::credentials::{now_ms, HubRoomAuth, UserRole};
+        let template: Value = serde_yaml::from_str(include_str!("../../../../docs/room-v21-bootstrap.yaml")).unwrap();
+        let mut grant: crate::config::BootstrapDispatch =
+            serde_json::from_value(template["room"]["bootstrap-dispatch"].clone()).unwrap();
+        assert_eq!(grant.expires_at_ms, 0);
+        let (mut state, _guard) = test_app_state(None);
+        let dir = tempfile::tempdir().unwrap();
+        let owner = state.credentials.create_user("fixture", None, "fixture-pass", UserRole::Admin).unwrap();
+        let (lead, token) = state.credentials.create_registered_agent(
+            &owner.id, "lead", "test", AgentVisibility::Team,
+        ).unwrap();
+        let mut recipients = BTreeMap::new();
+        for task in grant.tasks.values_mut() {
+            let name = task.assignee.split_once('/').unwrap().0.to_owned();
+            if name == "node10" {
+                let (_, token) = state.credentials.mint_ephemeral_agent(
+                    "fixture", "agy", "ui-session", AgentVisibility::Team,
+                );
+                task.assignee = format!("{}/agy", state.rooms.local_peer());
+                recipients.insert(name.to_owned(), state.credentials.verify_agent_token(&token).unwrap());
+                continue;
+            }
+            let mock = recipients.entry(name.to_owned()).or_insert_with(|| {
+                let (_, token) = state.credentials.create_registered_agent(
+                    &owner.id, &name, "fixture", AgentVisibility::Team,
+                ).unwrap();
+                state.credentials.verify_agent_token(&token).unwrap()
+            });
+            task.assignee = mock.agent_id.clone();
+        }
+        let auth = HubRoomAuth::new(state.credentials.clone(), state.rooms.clone());
+        let svc = phantom_room::Service::open(
+            state.rooms.name.clone(), dir.path().join("db"), vec![], Some(Arc::new(auth)),
+        ).unwrap();
+        grant.room = svc.room().to_owned();
+        grant.workspace = dir.path().to_owned();
+        grant.registration_id = lead.id;
+        grant.starts_at_ms = now_ms();
+        grant.expires_at_ms = grant.starts_at_ms + 60_000;
+        let app = Arc::get_mut(&mut state).unwrap();
+        app.room_v2 = Some(svc.clone());
+        app.config.room.workspace = Some(grant.workspace.clone());
+        app.config.room.bootstrap_dispatch = Some(grant.clone());
+        for task in grant.tasks.keys() {
+            for expected in ["ok", "replay"] {
+                let (_, body) = mcp_call(&state, &token, json!({
+                    "jsonrpc":"2.0","method":"tools/call","id":1,
+                    "params":{"name":"room_dispatch_task","arguments":{"task_id":task}}
+                })).await;
+                assert_eq!(body["result"]["structuredContent"]["result"], expected, "{body}");
+            }
+        }
+        let mut count = 0;
+        for worker in recipients.values() {
+            let pending = svc.pending_jobs(&agent_v2_principal(worker, false)).await.unwrap();
+            for job in &pending {
+                let approved = &grant.tasks[job["task_id"].as_str().unwrap()].assignee;
+                if worker.is_ephemeral {
+                    assert_eq!(approved, &format!("{}/agy", state.rooms.local_peer()));
+                    assert_eq!(job["recipient"], "fixture/agy");
+                } else {
+                    assert_eq!(approved, &worker.agent_id);
+                }
+            }
+            count += pending.len();
+        }
+        assert_eq!(count, grant.tasks.len());
+    }
+
+    #[tokio::test]
+    async fn bootstrap_dispatch_is_scoped_expiring_and_idempotent() {
+        use super::super::agent_api::tests::{response_json, test_app_state};
+        use super::super::credentials::{now_ms, HubRoomAuth, UserRole};
+        let (mut state, _guard) = test_app_state(None);
+        let dir = tempfile::tempdir().unwrap();
+        let owner = state.credentials.create_user("alice", None, "fixture-pass", UserRole::Admin).unwrap();
+        let register = |name| {
+            let (_, token) = state.credentials.create_registered_agent(
+                &owner.id, name, "test", AgentVisibility::Team,
+            ).unwrap();
+            state.credentials.verify_agent_token(&token).unwrap()
+        };
+        let lead = register("lead");
+        let worker = register("worker");
+        let auth = HubRoomAuth::new(state.credentials.clone(), state.rooms.clone());
+        let svc = phantom_room::Service::open(
+            state.rooms.name.clone(), dir.path().join("db"), vec![], Some(Arc::new(auth)),
+        ).unwrap();
+        Arc::get_mut(&mut state).unwrap().room_v2 = Some(svc.clone());
+        assert_eq!(agent_tools(&state, &lead).len(), 5);
+        let mut grant: crate::config::BootstrapDispatch = serde_json::from_value(json!({
+            "registration-id":lead.id, "room":svc.room(), "workspace":dir.path(),
+            "starts-at-ms":now_ms()-1000,"expires-at-ms":now_ms()+60000,
+            "tasks":{"RV21-TEST":{"assignee":worker.agent_id,"goal":"Test dispatch",
+                "scope":["src/test"],"acceptance":["Run checks"]}}
+        })).unwrap();
+        Arc::get_mut(&mut state).unwrap().config.room.bootstrap_dispatch = Some(grant.clone());
+        assert!(bootstrap_grant(&state, &lead).is_none());
+        Arc::get_mut(&mut state).unwrap().config.room.workspace = Some(dir.path().to_owned());
+        assert_eq!(agent_tools(&state, &lead).len(), 6);
+        assert_eq!(agent_tools(&state, &worker).len(), 5);
+        let args = json!({"task_id":"RV21-TEST"});
+        for (actor, request) in [
+            (&worker, args.clone()),
+            (&lead, json!({"task_id":"unlisted"})),
+            (&lead, json!({"task_id":"RV21-TEST","assignee":"other"})),
+            (&lead, json!({"task_id":"RV21-TEST","verifier":lead.agent_id})),
+        ] {
+            let resp = dispatch_tool(&state, actor, json!(1), "room_dispatch_task", request).await;
+            let (_, body) = response_json(resp).await;
+            assert!(body["error"].is_object() || body["result"]["isError"] == true);
+        }
+        let recipient = agent_v2_principal(&worker, false);
+        assert!(svc.pending_jobs(&recipient).await.unwrap().is_empty());
+        for expected in ["ok","replay"] {
+            let resp = dispatch_tool(&state, &lead, json!(1), "room_dispatch_task", args.clone()).await;
+            let (_, body) = response_json(resp).await;
+            assert_eq!(body["result"]["structuredContent"]["result"], expected, "{body}");
+        }
+        assert_eq!(svc.pending_jobs(&recipient).await.unwrap().len(), 1);
+        let (tasks, _, _) = load_agent_tasks(&svc, &recipient, 0).await.unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].verifier.as_deref(), Some("alice"));
+        assert_eq!(tasks[0].creator.as_deref(), Some(lead.agent_id.as_str()));
+        grant.expires_at_ms = now_ms();
+        Arc::get_mut(&mut state).unwrap().config.room.bootstrap_dispatch = Some(grant);
+        assert!(bootstrap_grant(&state, &lead).is_none());
+    }
 
     #[test]
     fn tool_catalog_exposes_only_five_safe_room_tools() {
@@ -2156,5 +2596,273 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn project_policy_mcp_closed_loop_dispatches_recovers_verifies_and_stops_on_manual() {
+        use super::super::agent_api::tests::test_app_state;
+        use super::super::credentials::{HubRoomAuth, UserRole};
+
+        let (mut state, _guard) = test_app_state(None);
+        let dir = tempfile::tempdir().unwrap();
+        let admin = state
+            .credentials
+            .create_user("admin", None, "adminpass123", UserRole::Admin)
+            .unwrap();
+        let member = state
+            .credentials
+            .create_user("bob", None, "bobpass1234", UserRole::Member)
+            .unwrap();
+        let (_, lead_token) = state
+            .credentials
+            .create_registered_agent(&admin.id, "codex", "coordinator", AgentVisibility::Team)
+            .unwrap();
+        let (_, worker_a_token) = state
+            .credentials
+            .create_registered_agent(&admin.id, "worker-a", "backend", AgentVisibility::Team)
+            .unwrap();
+        let (_, worker_b_token) = state
+            .credentials
+            .create_registered_agent(&admin.id, "worker-b", "frontend", AgentVisibility::Team)
+            .unwrap();
+        let (_, bob_token) = state
+            .credentials
+            .create_registered_agent(&member.id, "bob-bot", "member", AgentVisibility::Team)
+            .unwrap();
+        let auth = HubRoomAuth::new(state.credentials.clone(), state.rooms.clone());
+        let svc = phantom_room::Service::open(
+            state.rooms.name.clone(),
+            dir.path().join("db"),
+            vec![],
+            Some(Arc::new(auth)),
+        )
+        .unwrap();
+        let app = Arc::get_mut(&mut state).unwrap();
+        app.room_v2 = Some(svc.clone());
+        app.config.room.workspace = Some(dir.path().to_path_buf());
+
+        let mut admin_hdrs = HeaderMap::new();
+        admin_hdrs.insert("host", "localhost".parse().unwrap());
+        admin_hdrs.insert("origin", "http://localhost".parse().unwrap());
+        admin_hdrs.insert(
+            "cookie",
+            format!("phantom-session={}", state.sessions.issue(&admin))
+                .parse()
+                .unwrap(),
+        );
+
+        // 1. Default mode is Manual: tools/list has only 5 base tools and dispatch is denied.
+        let (_, list_manual) = mcp_call(
+            &state,
+            &lead_token,
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        )
+        .await;
+        assert_eq!(list_manual["result"]["tools"].as_array().unwrap().len(), 5);
+        let (_, denied) = mcp_call(
+            &state,
+            &lead_token,
+            json!({
+                "jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"room_dispatch_task","arguments":{
+                    "task_id":"T-MAN-1","goal":"blocked","assignee":"admin/worker-a",
+                    "scope":["src"],"acceptance":["ok"]
+                }}
+            }),
+        )
+        .await;
+        assert_eq!(denied["result"]["isError"], true);
+
+        // 2. Hub admin switches directly to Automatic (no secondary grant!).
+        let p0 = super::super::dispatch::get_policy(State(state.clone()), admin_hdrs.clone())
+            .await
+            .unwrap()
+            .0;
+        let _ = super::super::dispatch::update_policy(
+            State(state.clone()),
+            admin_hdrs.clone(),
+            Json(
+                serde_json::from_value(json!({
+                    "action": "mode",
+                    "project_id": p0["project_id"],
+                    "grant_revision": p0["grant_revision"],
+                    "mode": "automatic"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+
+        // tools/list immediately exposes room_roster, room_dispatch_task, room_manage_task to admin coordinator
+        let (_, list_auto) = mcp_call(
+            &state,
+            &lead_token,
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+        )
+        .await;
+        let tool_names: Vec<&str> = list_auto["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(tool_names.contains(&"room_roster"));
+        assert!(tool_names.contains(&"room_dispatch_task"));
+        assert!(tool_names.contains(&"room_manage_task"));
+
+        // Non-admin member's agent is still denied dispatch.
+        let (_, bob_denied) = mcp_call(
+            &state,
+            &bob_token,
+            json!({
+                "jsonrpc":"2.0","id":4,"method":"tools/call",
+                "params":{"name":"room_dispatch_task","arguments":{
+                    "task_id":"T-BOB","goal":"sneak","assignee":"admin/worker-a",
+                    "scope":["src"],"acceptance":["ok"]
+                }}
+            }),
+        )
+        .await;
+        assert_eq!(bob_denied["result"]["isError"], true);
+
+        // 3. Coordinator dispatches T-LOOP-1 to admin/worker-a.
+        let (_, created) = mcp_call(
+            &state,
+            &lead_token,
+            json!({
+                "jsonrpc":"2.0","id":5,"method":"tools/call",
+                "params":{"name":"room_dispatch_task","arguments":{
+                    "task_id":"T-LOOP-1","goal":"Build feature","assignee":"admin/worker-a",
+                    "scope":["src/feat.rs"],"acceptance":["unit test passes"],"reason":"backend owner"
+                }}
+            }),
+        )
+        .await;
+        assert_eq!(created["result"]["isError"], false, "{created}");
+        assert_eq!(created["result"]["structuredContent"]["result"], "ok");
+
+        // 4. Worker A claims and starts, then stalls; coordinator recovers via force_reopen to worker-b.
+        for (act, extra) in [
+            ("claim", json!({})),
+            ("started", json!({"context":"started work"})),
+        ] {
+            let mut a = extra.as_object().unwrap().clone();
+            a.insert("task_id".into(), json!("T-LOOP-1"));
+            a.insert("action".into(), json!(act));
+            let (_, r) = mcp_call(
+                &state,
+                &worker_a_token,
+                json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"room_update_task","arguments":a}}),
+            )
+            .await;
+            assert_eq!(r["result"]["isError"], false, "{act}: {r}");
+        }
+        let (_, recovered) = mcp_call(
+            &state,
+            &lead_token,
+            json!({
+                "jsonrpc":"2.0","id":7,"method":"tools/call",
+                "params":{"name":"room_manage_task","arguments":{
+                    "task_id":"T-LOOP-1","action":"reassign","assignee":"admin/worker-b",
+                    "reason":"worker-a quota exhausted","force_reopen":true
+                }}
+            }),
+        )
+        .await;
+        assert_eq!(recovered["result"]["isError"], false, "{recovered}");
+        assert_eq!(recovered["result"]["structuredContent"]["result"], "reopened");
+        let new_task_id = recovered["result"]["structuredContent"]["task_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 5. Worker B completes and submits the recovered task.
+        for (act, extra) in [
+            ("claim", json!({})),
+            ("started", json!({"context":"recovered"})),
+            ("submitted", json!({"event_id":"s1","changes":["feat.rs"],"checks":["cargo test ok"]})),
+        ] {
+            let mut a = extra.as_object().unwrap().clone();
+            a.insert("task_id".into(), json!(&new_task_id));
+            a.insert("action".into(), json!(act));
+            let (_, r) = mcp_call(
+                &state,
+                &worker_b_token,
+                json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"room_update_task","arguments":a}}),
+            )
+            .await;
+            assert_eq!(r["result"]["isError"], false, "{act}: {r}");
+        }
+
+        // 6. Proposing a high-risk decision blocks automatic verification until human resolves it;
+        //    agents can NEVER approve decisions via room_manage_task.
+        let (_, approve_denied) = mcp_call(
+            &state,
+            &lead_token,
+            json!({
+                "jsonrpc":"2.0","id":9,"method":"tools/call",
+                "params":{"name":"room_manage_task","arguments":{"task_id":&new_task_id,"action":"approve"}}
+            }),
+        )
+        .await;
+        assert_eq!(approve_denied["result"]["isError"], true);
+
+        // 7. Routine verification without blocking decisions succeeds in Automatic mode.
+        let (_, verified) = mcp_call(
+            &state,
+            &lead_token,
+            json!({
+                "jsonrpc":"2.0","id":10,"method":"tools/call",
+                "params":{"name":"room_manage_task","arguments":{
+                    "task_id":&new_task_id,"action":"verify","verdict":"accept",
+                    "evidence":["checked feat.rs and tests"]
+                }}
+            }),
+        )
+        .await;
+        assert_eq!(verified["result"]["isError"], false, "{verified}");
+        assert_eq!(verified["result"]["structuredContent"]["verdict"], "accept");
+
+        // 8. Switching back to Manual immediately hides dispatch tools and stops new dispatches.
+        let p1 = super::super::dispatch::get_policy(State(state.clone()), admin_hdrs.clone())
+            .await
+            .unwrap()
+            .0;
+        let _ = super::super::dispatch::update_policy(
+            State(state.clone()),
+            admin_hdrs,
+            Json(
+                serde_json::from_value(json!({
+                    "action": "mode",
+                    "project_id": p1["project_id"],
+                    "grant_revision": p1["grant_revision"],
+                    "mode": "manual"
+                }))
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        let (_, list_stopped) = mcp_call(
+            &state,
+            &lead_token,
+            json!({"jsonrpc":"2.0","id":11,"method":"tools/list"}),
+        )
+        .await;
+        assert_eq!(list_stopped["result"]["tools"].as_array().unwrap().len(), 5);
+        let (_, stopped_dispatch) = mcp_call(
+            &state,
+            &lead_token,
+            json!({
+                "jsonrpc":"2.0","id":12,"method":"tools/call",
+                "params":{"name":"room_dispatch_task","arguments":{
+                    "task_id":"T-AFTER-MANUAL","goal":"should fail","assignee":"admin/worker-a",
+                    "scope":["src"],"acceptance":["ok"]
+                }}
+            }),
+        )
+        .await;
+        assert_eq!(stopped_dispatch["result"]["isError"], true);
     }
 }

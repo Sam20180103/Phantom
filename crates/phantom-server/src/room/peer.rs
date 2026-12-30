@@ -810,7 +810,7 @@ async fn peek_local(state: &Arc<AppState>, agent: &str, trusted: bool) -> Result
 }
 
 /// Serves a reference, from this machine or by asking the machine that owns it.
-pub(super) async fn resolve_ref(state: &Arc<AppState>, r: Ref) -> Result<String, String> {
+pub(crate) async fn resolve_ref(state: &Arc<AppState>, r: Ref) -> Result<String, String> {
     let local_peer = state.rooms.local_peer();
     match &r {
         Ref::Handoff { peer, .. } | Ref::Blob { peer, .. } if peer != &local_peer => {

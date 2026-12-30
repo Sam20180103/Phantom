@@ -22,6 +22,18 @@ const MAX_HISTORY_LIMIT: u64 = 200;
 #[derive(Debug, PartialEq)]
 enum Command {
     Help,
+    Roster {
+        task_id: Option<String>,
+    },
+    Dispatch {
+        task_id: Option<String>,
+        args: Map<String, Value>,
+    },
+    Manage {
+        action: &'static str,
+        task_id: String,
+        args: Map<String, Value>,
+    },
     Tasks {
         all: bool,
         room: Option<String>,
@@ -87,6 +99,10 @@ enum CliOutput {
 
 fn usage() -> &'static str {
     "Usage:
+  phantom-server room roster [--task-id <id>]
+  phantom-server room dispatch <approved_task_id>
+  phantom-server room dispatch --goal <text> --assignee <agent|auto> --scope <path> [--scope ...] --acceptance <criterion> [--acceptance ...] [--task-id <id>] [--verifier <id>] [--reason <text>] [--no-notify]
+  phantom-server room manage <retry|reassign|cancel|verify> <task_id> [--assignee <agent|auto>] [--reason <text>] [--force-reopen] [--verdict accept|return] [--evidence <text>]...
   phantom-server room tasks [--all] [--room <name>] [--after <seq>]
   phantom-server room task <claim|ack|peer-stored|start|submit|artifact-verified|artifact-failed|shard-report> <task_id> [options]
   phantom-server room propose <task_id> --background <text> --choice <id:label:impact> [--choice ...] --recommended <id> --rationale <text> [options]
@@ -115,6 +131,9 @@ fn parse_command(args: &[String]) -> Result<Command, String> {
     };
     match sub.as_str() {
         "-h" | "--help" | "help" => Ok(Command::Help),
+        "roster" => parse_roster(rest),
+        "dispatch" => parse_dispatch(rest),
+        "manage" => parse_manage(rest),
         "tasks" => parse_tasks(rest),
         "task" => parse_task(rest),
         "propose" => parse_propose(rest),
@@ -125,6 +144,168 @@ fn parse_command(args: &[String]) -> Result<Command, String> {
             usage()
         )),
     }
+}
+
+fn parse_roster(args: &[String]) -> Result<Command, String> {
+    let mut task_id = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--task-id" => {
+                let v = take_flag_value(flag, inline, &mut iter)?;
+                task_id = Some(require_non_empty(flag, v)?);
+            }
+            other => return Err(format!("unknown flag for `room roster`: {other}")),
+        }
+    }
+    Ok(Command::Roster { task_id })
+}
+
+fn parse_dispatch(args: &[String]) -> Result<Command, String> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Command::Help);
+    }
+    if let [task] = args {
+        if !task.starts_with("--") && !task.trim().is_empty() {
+            return Ok(Command::Dispatch {
+                task_id: Some(task.clone()),
+                args: Map::new(),
+            });
+        }
+    }
+    let mut params = Map::new();
+    let mut scope: Vec<Value> = Vec::new();
+    let mut acceptance: Vec<Value> = Vec::new();
+    let mut depends_on: Vec<Value> = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "--task-id" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("task_id".into(), json!(v));
+            }
+            "--goal" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("goal".into(), json!(v));
+            }
+            "--assignee" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("assignee".into(), json!(v));
+            }
+            "--verifier" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("verifier".into(), json!(v));
+            }
+            "--reason" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("reason".into(), json!(v));
+            }
+            "--scope" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                scope.push(json!(v));
+            }
+            "--acceptance" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                acceptance.push(json!(v));
+            }
+            "--depends-on" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                depends_on.push(json!(v));
+            }
+            "--no-notify" => {
+                if inline.is_some() {
+                    return Err("--no-notify does not take a value".into());
+                }
+                params.insert("notify".into(), json!(false));
+            }
+            other => return Err(format!("unknown flag for `room dispatch`: {other}")),
+        }
+    }
+    if !params.contains_key("goal")
+        || !params.contains_key("assignee")
+        || scope.is_empty()
+        || acceptance.is_empty()
+    {
+        return Err(
+            "usage: phantom-server room dispatch <approved_task_id> OR phantom-server room dispatch --goal <text> --assignee <agent|auto> --scope <path> --acceptance <criterion>"
+                .into(),
+        );
+    }
+    params.insert("scope".into(), Value::Array(scope));
+    params.insert("acceptance".into(), Value::Array(acceptance));
+    if !depends_on.is_empty() {
+        params.insert("depends_on".into(), Value::Array(depends_on));
+    }
+    Ok(Command::Dispatch {
+        task_id: None,
+        args: params,
+    })
+}
+
+fn parse_manage(args: &[String]) -> Result<Command, String> {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(Command::Help);
+    }
+    if args.len() < 2 {
+        return Err(
+            "usage: phantom-server room manage <retry|reassign|cancel|verify> <task_id> [options]"
+                .into(),
+        );
+    }
+    let action = match args[0].trim().to_ascii_lowercase().as_str() {
+        "retry" => "retry",
+        "reassign" => "reassign",
+        "cancel" => "cancel",
+        "verify" => "verify",
+        other => {
+            return Err(format!(
+                "unsupported manage action {other:?}; expected retry, reassign, cancel, or verify"
+            ))
+        }
+    };
+    let task_id = require_non_empty("task_id", &args[1])?;
+    let mut params = Map::new();
+    let mut evidence: Vec<Value> = Vec::new();
+    let mut iter = args[2..].iter();
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = split_flag(arg);
+        match flag {
+            "--assignee" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("assignee".into(), json!(v));
+            }
+            "--reason" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("reason".into(), json!(v));
+            }
+            "--force-reopen" => {
+                if inline.is_some() {
+                    return Err("--force-reopen does not take a value".into());
+                }
+                params.insert("force_reopen".into(), json!(true));
+            }
+            "--verdict" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                params.insert("verdict".into(), json!(v));
+            }
+            "--evidence" => {
+                let v = require_non_empty(flag, take_flag_value(flag, inline, &mut iter)?)?;
+                evidence.push(json!(v));
+            }
+            other => return Err(format!("unknown flag for `room manage`: {other}")),
+        }
+    }
+    if !evidence.is_empty() {
+        params.insert("evidence".into(), Value::Array(evidence));
+    }
+    Ok(Command::Manage {
+        action,
+        task_id,
+        args: params,
+    })
 }
 
 /// Pops the value for a flag supporting both `--flag value` and `--flag=value`.
@@ -697,6 +878,44 @@ async fn execute_with(
 ) -> Result<CliOutput, String> {
     match cmd {
         Command::Help => Ok(CliOutput::Json(json!({ "usage": usage() }))),
+        Command::Roster { task_id } => {
+            let mut arguments = Map::new();
+            if let Some(tid) = task_id {
+                arguments.insert("task_id".into(), json!(tid));
+            }
+            Ok(CliOutput::Json(
+                call_mcp(client, base, token, "room_roster", Value::Object(arguments)).await?,
+            ))
+        }
+        Command::Dispatch { task_id, args } => {
+            let payload_args = if let Some(tid) = task_id {
+                json!({ "task_id": tid })
+            } else {
+                Value::Object(args.clone())
+            };
+            Ok(CliOutput::Json(
+                call_mcp(client, base, token, "room_dispatch_task", payload_args).await?,
+            ))
+        }
+        Command::Manage {
+            action,
+            task_id,
+            args,
+        } => {
+            let mut arguments = args.clone();
+            arguments.insert("task_id".into(), json!(task_id));
+            arguments.insert("action".into(), json!(action));
+            Ok(CliOutput::Json(
+                call_mcp(
+                    client,
+                    base,
+                    token,
+                    "room_manage_task",
+                    Value::Object(arguments),
+                )
+                .await?,
+            ))
+        }
         Command::Tasks { all, room, after } => {
             let mut arguments = Map::new();
             if let Some(after) = after {
@@ -879,6 +1098,80 @@ mod tests {
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn dispatch_accepts_approved_id_or_dynamic_spec_and_parses_roster_and_manage() {
+        assert_eq!(
+            parse_command(&args(&["dispatch", "RV21-QA"])).unwrap(),
+            Command::Dispatch {
+                task_id: Some("RV21-QA".into()),
+                args: Map::new(),
+            }
+        );
+        for argv in [
+            vec!["dispatch"],
+            vec!["dispatch", " "],
+            vec!["dispatch", "T", "--assignee", "other"],
+        ] {
+            assert!(parse_command(&args(&argv)).is_err());
+        }
+
+        let dyn_cmd = parse_command(&args(&[
+            "dispatch",
+            "--goal",
+            "Build auth",
+            "--assignee",
+            "oraclevm/agy2",
+            "--scope",
+            "src/auth",
+            "--acceptance",
+            "tests pass",
+            "--reason",
+            "backend owner",
+        ]))
+        .unwrap();
+        match dyn_cmd {
+            Command::Dispatch { task_id, args } => {
+                assert!(task_id.is_none());
+                assert_eq!(args["goal"], "Build auth");
+                assert_eq!(args["assignee"], "oraclevm/agy2");
+                assert_eq!(args["scope"], json!(["src/auth"]));
+                assert_eq!(args["acceptance"], json!(["tests pass"]));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        assert_eq!(
+            parse_command(&args(&["roster", "--task-id", "T-1"])).unwrap(),
+            Command::Roster {
+                task_id: Some("T-1".into())
+            }
+        );
+        let manage = parse_command(&args(&[
+            "manage",
+            "reassign",
+            "T-1",
+            "--assignee",
+            "auto",
+            "--reason",
+            "worker offline",
+            "--force-reopen",
+        ]))
+        .unwrap();
+        match manage {
+            Command::Manage {
+                action,
+                task_id,
+                args,
+            } => {
+                assert_eq!(action, "reassign");
+                assert_eq!(task_id, "T-1");
+                assert_eq!(args["assignee"], "auto");
+                assert_eq!(args["force_reopen"], true);
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
     }
 
     #[test]

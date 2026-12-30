@@ -259,6 +259,7 @@ fn negotiate_features(
 }
 
 pub struct Service {
+    profiles: Vec<schedule::CandidateProfile>,
     room_id: String,
     static_credentials: Vec<Credential>,
     resolver: Option<Arc<dyn DynamicAuth>>,
@@ -294,16 +295,60 @@ impl Service {
         static_credentials: Vec<Credential>,
         resolver: Option<Arc<dyn DynamicAuth>>,
     ) -> Result<Arc<Self>> {
+        Self::open_with_profiles(room_id, data_dir, static_credentials, resolver, vec![])
+    }
+    pub fn open_with_profiles(
+        room_id: String,
+        data_dir: PathBuf,
+        static_credentials: Vec<Credential>,
+        resolver: Option<Arc<dyn DynamicAuth>>,
+        profiles: Vec<schedule::CandidateProfile>,
+    ) -> Result<Arc<Self>> {
+        let mut ids = BTreeSet::new();
+        for profile in &profiles {
+            check(
+                !profile.principal_id.trim().is_empty() && ids.insert(&profile.principal_id),
+                "invalid schedule profile",
+            )?;
+        }
         validate_static_credentials(&static_credentials)?;
         let hub = Hub::open(&data_dir, &room_id)?;
         Ok(Arc::new(Self {
             room_id,
             static_credentials,
             resolver,
+            profiles,
             hub: Mutex::new(hub),
             changed: watch::channel(()).0,
             connections: ConnectionRegistry::default(),
         }))
+    }
+
+    // Cached quota can outlive a peer connection or registration. Resolve every
+    // proposed executor again, including rooms without explicit profiles.
+    fn eligible(&self, mut rec: ScheduleRecommendation) -> ScheduleRecommendation {
+        let mut rank = 0;
+        rec.candidates.retain_mut(|candidate| {
+            if self.find_principal(&candidate.principal_id).is_some_and(|id| {
+                matches!(id.principal.kind, Kind::Agent | Kind::ExternalBot)
+                    && id.principal.has(Scope::Write)
+                    && id.features.iter().any(|f| f == "task.v2")
+            }) {
+                rank += 1;
+                candidate.rank = rank;
+                return true;
+            }
+            rec.excluded.push(ExcludedCandidate {
+                principal_id: candidate.principal_id.clone(),
+                peer: candidate.peer.clone(),
+                reason: "offline_or_unauthorized".into(),
+                availability: Availability::Unknown,
+                quota: candidate.quota,
+                stale: candidate.stale,
+            });
+            false
+        });
+        rec
     }
 
     pub fn uses_token(&self, token: &str) -> bool {
@@ -366,6 +411,13 @@ impl Service {
         self.database(move |h| h.pending(&who)).await
     }
 
+    /// Check the same target and verifier capabilities as a WebSocket task.
+    pub async fn create_task(self: &Arc<Self>, principal: &Principal, message: V) -> Result<V> {
+        check(message["kind"] == "task.create", "invalid")?;
+        self.capabilities(&message, &[])?;
+        self.apply_write(principal, message, false).await
+    }
+
     pub async fn apply_write(
         self: &Arc<Self>,
         principal: &Principal,
@@ -413,8 +465,12 @@ impl Service {
     ) -> Result<ScheduleRecommendation> {
         validate_principal(principal)?;
         let who = principal.clone();
-        self.database(move |h| h.recommend_schedule(&who, &task_id, &extra_telemetry, now_secs))
-            .await
+        let profiles = self.profiles.clone();
+        self.database(move |h| {
+            h.recommend_profiled(&who, &task_id, &profiles, &extra_telemetry, now_secs)
+        })
+        .await
+        .map(|rec| self.eligible(rec))
     }
 
     pub fn upgrade(self: &Arc<Self>, ws: WebSocketUpgrade, peer: bool) -> Response {
@@ -583,10 +639,20 @@ impl Service {
             }
             if refresh {
                 if let Some(mut cursor) = after {
-                    loop {
+                    // Snapshot jobs with the final event page. A concurrent create after
+                    // "synced" must never deliver a job ahead of its task.created event.
+                    let pending = loop {
                         let who = p.clone();
-                        let (events, next) = self
-                            .database_checked(&mut shutdown, move |h| h.sync(&who, cursor))
+                        let (events, next, jobs) = self
+                            .database_checked(&mut shutdown, move |h| {
+                                let (events, next) = h.sync(&who, cursor)?;
+                                let jobs = if executor && cursor == next {
+                                    h.pending(&who)?
+                                } else {
+                                    Vec::new()
+                                };
+                                Ok((events, next, jobs))
+                            })
                             .await?;
                         for e in events {
                             if !features.contains(&"decision.v2")
@@ -600,10 +666,10 @@ impl Service {
                                 .await?;
                         }
                         if cursor == next {
-                            break;
+                            break jobs;
                         }
                         cursor = next;
-                    }
+                    };
                     after = Some(cursor);
                     send_checked(
                         ws,
@@ -612,10 +678,6 @@ impl Service {
                     )
                     .await?;
                     if executor {
-                        let who = p.clone();
-                        let pending = self
-                            .database_checked(&mut shutdown, move |h| h.pending(&who))
-                            .await?;
                         let mut current = BTreeSet::new();
                         for job in pending {
                             let key = (
@@ -668,6 +730,8 @@ impl Service {
             if kind == "telemetry.report" {
                 let req_id = frame.get("request_id").cloned().unwrap_or(V::Null);
                 let response = match serde_json::from_value::<TelemetryReport>(frame["report"].clone()) {
+                    // Browser administrator overrides use the role-checked HTTP endpoint.
+                    Ok(_) if !executor => json!({"v":2,"kind":"telemetry_response","room_id":self.room(),"request_id":req_id,"result":"forbidden"}),
                     Ok(report) => {
                         let who = p.clone();
                         let now = schedule::now_unix_secs();
@@ -712,13 +776,14 @@ impl Service {
                 let task_id = frame["task_id"].as_str().unwrap_or_default().to_owned();
                 let who = p.clone();
                 let now = schedule::now_unix_secs();
+                let profiles = self.profiles.clone();
                 let response = match self
                     .database_checked(&mut shutdown, move |h| {
-                        h.recommend_schedule(&who, &task_id, &[], now)
+                        h.recommend_profiled(&who, &task_id, &profiles, &[], now)
                     })
                     .await
                 {
-                    Ok(rec) => json!({"v":2,"kind":"schedule_recommendation","room_id":self.room(),"request_id":req_id,"result":"ok","recommendation":rec}),
+                    Ok(rec) => json!({"v":2,"kind":"schedule_recommendation","room_id":self.room(),"request_id":req_id,"result":"ok","recommendation":self.eligible(rec)}),
                     Err("revoked") => return Err("revoked"),
                     Err(err) => json!({"v":2,"kind":"schedule_recommendation","room_id":self.room(),"request_id":req_id,"result":err}),
                 };

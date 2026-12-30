@@ -135,6 +135,11 @@ export async function nudgeAgent(
 /** One step the orchestrator brain took, streamed live as it runs. */
 export type OrchestrationStep =
   | { kind: "dispatch"; agent: string; task: string }
+  | { kind: "dispatch_task"; taskId: string; assignee: string; goal: string }
+  | { kind: "stage"; taskId: string; assignee: string; goal: string }
+  | { kind: "manage_task"; action: string; taskId: string; detail?: string }
+  | { kind: "decision"; taskId: string; decisionId: string }
+  | { kind: "roster" }
   | { kind: "nudge"; agent: string; message: string }
   | { kind: "read"; file: string }
   | { kind: "list" }
