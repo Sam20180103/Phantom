@@ -1,0 +1,18 @@
+[package]
+name = "phantom-room"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"] }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread","macros","sync","time","net"] }
+subtle = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio-tungstenite = "0.29"
+futures-util = "0.3"

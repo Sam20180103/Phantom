@@ -1,0 +1,1255 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Phantom Room v2 Interactive Prototype</title>
+<style>
+  :root {
+    --bg: #0d1017;
+    --surface: #141923;
+    --surface-2: #1b2230;
+    --surface-3: #222b3d;
+    --border: #2a3447;
+    --text: #e6ecf5;
+    --muted: #8b9bb4;
+    --accent: #5b8cff;
+    --accent-soft: rgba(91, 140, 255, 0.14);
+    --green: #38c172;
+    --green-soft: rgba(56, 193, 114, 0.14);
+    --amber: #f5a623;
+    --amber-soft: rgba(245, 166, 35, 0.15);
+    --red: #f05252;
+    --red-soft: rgba(240, 82, 82, 0.15);
+    --purple: #a78bfa;
+    --purple-soft: rgba(167, 139, 250, 0.15);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 13px; line-height: 1.5;
+  }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button {
+    cursor: pointer; border: 1px solid var(--border);
+    background: var(--surface-2); border-radius: 6px;
+    padding: 5px 10px; transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) { background: var(--surface-3); border-color: #3d4b66; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #4679f5; }
+  button.danger { background: var(--red-soft); border-color: rgba(240,82,82,0.45); color: #ff8080; }
+  button.warn { background: var(--amber-soft); border-color: rgba(245,166,35,0.45); color: #ffcb6b; }
+  button.ok { background: var(--green-soft); border-color: rgba(56,193,114,0.45); color: #6ee7a8; }
+  button.active { background: var(--accent-soft); border-color: var(--accent); color: #bcd2ff; }
+
+  .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .harness {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+    padding: 8px 14px; background: #0a0d13; border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .brand { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+  }
+  .pill.green { background: var(--green-soft); border-color: rgba(56,193,114,0.35); color: #7ae5ab; }
+  .pill.amber { background: var(--amber-soft); border-color: rgba(245,166,35,0.35); color: #ffd07a; }
+  .pill.red { background: var(--red-soft); border-color: rgba(240,82,82,0.35); color: #ff8e8e; }
+  .pill.blue { background: var(--accent-soft); border-color: rgba(91,140,255,0.35); color: #a7c4ff; }
+  .pill.purple { background: var(--purple-soft); border-color: rgba(167,139,250,0.35); color: #cbb7ff; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+
+  .harness-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .harness-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+  select {
+    background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 6px; padding: 4px 8px; font-size: 12px;
+  }
+
+  .scenario-bar {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 6px 14px; background: var(--surface); border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .scenario-bar button { font-size: 12px; padding: 4px 9px; }
+
+  .stage { flex: 1; min-height: 0; display: flex; justify-content: center; overflow: hidden; }
+  .workspace {
+    display: grid; grid-template-columns: 268px minmax(0, 1fr) 360px;
+    width: 100%; height: 100%; min-height: 0;
+  }
+  .stage.compact-mode { padding: 14px; background: #07090e; overflow: auto; align-items: flex-start; }
+  .stage.compact-mode .workspace {
+    width: 390px; max-width: 100%; height: 760px; max-height: calc(100vh - 135px);
+    grid-template-columns: 1fr; border: 2px solid #34415a; border-radius: 18px;
+    overflow: hidden; box-shadow: 0 20px 60px rgba(0,0,0,0.6); background: var(--bg);
+  }
+  .stage.compact-mode .sidebar,
+  .stage.compact-mode .inspector { display: none; }
+
+  .panel { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .sidebar { background: var(--surface); border-right: 1px solid var(--border); }
+  .main { background: var(--bg); }
+  .inspector { background: var(--surface); border-left: 1px solid var(--border); }
+
+  .panel-header {
+    padding: 10px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0;
+  }
+  .panel-title { font-weight: 600; font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); }
+  .scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; }
+
+  .nav-tabs {
+    display: flex; gap: 4px; padding: 8px 12px; border-bottom: 1px solid var(--border);
+    background: var(--surface); flex-shrink: 0; overflow-x: auto;
+  }
+  .nav-tab {
+    font-size: 12px; padding: 5px 10px; border-radius: 6px; white-space: nowrap;
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+  }
+  .nav-tab.active { background: var(--accent-soft); border-color: rgba(91,140,255,0.4); color: #d7e4ff; font-weight: 600; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 10px; padding: 12px; margin-bottom: 10px;
+  }
+  .card.alert-red { border-color: rgba(240,82,82,0.55); background: linear-gradient(180deg, rgba(240,82,82,0.08), var(--surface)); }
+  .card.alert-amber { border-color: rgba(245,166,35,0.55); background: linear-gradient(180deg, rgba(245,166,35,0.08), var(--surface)); }
+  .card.alert-blue { border-color: rgba(91,140,255,0.45); }
+  .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+  .card-title { font-weight: 600; font-size: 13.5px; }
+  .meta { font-size: 11.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 8px; }
+  .mono { font-family: var(--mono); font-size: 11.5px; }
+
+  .roster-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 7px 8px; border-radius: 7px; margin-bottom: 4px; background: var(--surface-2);
+    border: 1px solid transparent;
+  }
+  .roster-item.offline { opacity: 0.55; border-style: dashed; border-color: var(--border); }
+  .roster-name { font-weight: 600; font-size: 12.5px; }
+  .roster-sub { font-size: 11px; color: var(--muted); }
+
+  .delivery-box {
+    margin-top: 8px; padding: 9px; border-radius: 8px;
+    background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0; }
+  .step {
+    padding: 2px 7px; border-radius: 5px; font-size: 11px; font-family: var(--mono);
+    background: var(--surface-3); color: var(--muted); border: 1px solid var(--border);
+  }
+  .step.done { background: var(--green-soft); color: #7ae5ab; border-color: rgba(56,193,114,0.4); }
+  .step.warn { background: var(--amber-soft); color: #ffd07a; border-color: rgba(245,166,35,0.45); }
+  .step.err { background: var(--red-soft); color: #ff8e8e; border-color: rgba(240,82,82,0.5); font-weight: 700; }
+  .step.skip { text-decoration: line-through; opacity: 0.5; }
+  .sep { color: var(--muted); font-size: 11px; }
+
+  .msg {
+    padding: 8px 10px; border-radius: 8px; margin-bottom: 8px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .msg.notice { background: rgba(91,140,255,0.06); border-style: dashed; }
+  .msg-head { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+  .msg-author { font-weight: 600; color: var(--text); }
+
+  .option-row {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; background: var(--surface-2);
+    border: 1px solid var(--border); margin-top: 6px;
+  }
+
+  .log-item {
+    padding: 8px; border-radius: 7px; margin-bottom: 8px;
+    background: var(--surface-2); border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11px; white-space: pre-wrap; word-break: break-word;
+  }
+  .log-item.ok { border-left: 3px solid var(--green); }
+  .log-item.replay { border-left: 3px solid var(--accent); }
+  .log-item.rejected { border-left: 3px solid var(--red); }
+  .log-item.info { border-left: 3px solid var(--amber); }
+
+  .compact-banner {
+    display: none; padding: 8px 12px; background: #101520; border-bottom: 1px solid var(--border);
+    justify-content: space-between; align-items: center; font-size: 11.5px;
+  }
+  .stage.compact-mode .compact-banner { display: flex; }
+
+  .composer {
+    display: flex; gap: 6px; padding: 10px 12px; border-top: 1px solid var(--border);
+    background: var(--surface); flex-shrink: 0;
+  }
+  .composer input {
+    flex: 1; background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; outline: none;
+  }
+  .composer input:focus { border-color: var(--accent); }
+
+  .kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 6px; margin-top: 8px; }
+  .kv { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+  .kv-k { font-size: 10.5px; color: var(--muted); text-transform: uppercase; }
+  .kv-v { font-size: 12px; font-weight: 600; margin-top: 2px; }
+
+  .banner-note {
+    padding: 8px 10px; border-radius: 7px; font-size: 12px; margin-bottom: 10px;
+    background: var(--surface-2); border-left: 3px solid var(--accent);
+  }
+  .banner-note.warn { border-left-color: var(--amber); }
+  .banner-note.err { border-left-color: var(--red); }
+  .banner-note.ok { border-left-color: var(--green); }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.65);
+    display: none; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 520px; max-width: 100%; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="harness">
+    <div class="brand">
+      <span>Phantom Room v2 Prototype</span>
+      <span id="hubBadge" class="pill green"><span class="dot"></span>phantom-roomd (Standalone Hub)</span>
+    </div>
+
+    <div class="harness-group">
+      <span class="harness-label">View</span>
+      <button id="btnViewDesktop" class="active" onclick="setView('desktop')">Desktop Workstation</button>
+      <button id="btnViewCompact" onclick="setView('compact')">Smartbadge / Mobile (390px)</button>
+    </div>
+
+    <div class="harness-group">
+      <span class="harness-label">Hub Mode</span>
+      <button id="btnHubStandalone" class="active" onclick="setHubMode('standalone')">Standalone roomd</button>
+      <button id="btnHubEmbedded" onclick="setHubMode('embedded')">Embedded in Phantom</button>
+      <button id="btnRestartPhantom" class="warn" onclick="simulatePhantomRestart()">Simulate node10 Phantom Restart</button>
+    </div>
+
+    <div class="harness-group">
+      <span class="harness-label">Principal</span>
+      <select id="principalSelect" onchange="setPrincipal(this.value)">
+        <option value="alice">alice (human · chat, task:write, decision:approve)</option>
+        <option value="bob">bob (human · decision:approve)</option>
+        <option value="qa">qa (agent · task:verify)</option>
+        <option value="smartbadge">smartbadge (device · chat only)</option>
+        <option value="smartbadge_alice">smartbadge+alice (device bound to alice)</option>
+        <option value="myclaw">myclaw (external_bot · chat)</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- Aligned with docs/contracts/room-v2-fixtures.json (19 cases, 95 events) -->
+  <div class="scenario-bar">
+    <span class="harness-label">Quick Scenarios:</span>
+    <button onclick="runQuickScenario('terminal_crash')">terminal_crash (unknown)</button>
+    <button onclick="runQuickScenario('bot')">bot (myclaw ack)</button>
+    <button onclick="runQuickScenario('race')">race (alice/bob/replay/conflict)</button>
+    <button onclick="runQuickScenario('stale')">stale (rev conflict)</button>
+    <button onclick="runQuickScenario('device_only')">device_only (forbidden)</button>
+
+    <span class="harness-label" style="margin-left:8px;">19-Case Fixture Replay:</span>
+    <select id="fixtureCaseSelect" disabled>
+      <option value="">Loading docs/contracts/room-v2-fixtures.json...</option>
+    </select>
+    <button id="btnReplayFixture" disabled onclick="replaySelectedFixture()">Replay Case</button>
+    <label style="font-size:11.5px; color:var(--muted); cursor:pointer;">
+      <input type="file" id="fixtureFileInput" accept=".json" style="display:none;" onchange="loadFixtureFromFile(event)" />
+      <span style="text-decoration:underline;">Load JSON</span>
+    </label>
+    <button onclick="resetAll()" style="margin-left:auto;">Reset</button>
+  </div>
+
+  <div id="stage" class="stage">
+    <div class="workspace">
+      <aside class="panel sidebar">
+        <div class="panel-header">
+          <span class="panel-title">Hub &amp; Roster</span>
+          <span id="hubStatePill" class="pill green">Online</span>
+        </div>
+        <div class="scroll">
+          <div class="card" style="padding:9px;">
+            <div class="meta" style="justify-content:space-between;">
+              <span class="mono">v: 2 · room: main</span>
+              <span class="mono">SQLite WAL + JSONL</span>
+            </div>
+            <div id="hubModeExplain" style="font-size:11.5px; color:var(--muted); margin-top:5px;"></div>
+          </div>
+
+          <div class="panel-title" style="margin:10px 0 6px;">Participants (Principal v2)</div>
+          <div id="rosterList"></div>
+
+          <div class="panel-title" style="margin:12px 0 6px;">Active Principal Scopes</div>
+          <div id="principalScopeBox" class="card" style="padding:8px;"></div>
+        </div>
+      </aside>
+
+      <main class="panel main">
+        <div class="compact-banner">
+          <span id="compactPrincipalLabel" class="mono">alice · human</span>
+          <span id="compactHubLabel" class="pill green">roomd UP</span>
+        </div>
+        <div class="nav-tabs">
+          <button id="tab-chat" class="nav-tab active" onclick="setTab('chat')">R2 Chat &amp; Tasks</button>
+          <button id="tab-decisions" class="nav-tab" onclick="setTab('decisions')">R3 Decisions <span id="pendingDecisionCount" class="pill amber" style="margin-left:4px;">1</span></button>
+          <button id="tab-r4" class="nav-tab" onclick="setTab('r4')">R4 Evolution</button>
+          <button id="tab-r1" class="nav-tab" onclick="setTab('r1')">R1 Reply Boundary</button>
+        </div>
+
+        <div id="mainContent" class="scroll"></div>
+
+        <div id="chatComposer" class="composer">
+          <input id="chatInput" type="text" placeholder="Ordinary chat message (stays plain chat unless created as Task)..." onkeydown="if(event.key==='Enter')sendChat()" />
+          <button onclick="sendChat()">Send Chat</button>
+          <button class="primary" onclick="openNewTaskModal()">+ Task</button>
+        </div>
+      </main>
+
+      <aside class="panel inspector">
+        <div class="panel-header">
+          <span class="panel-title">v2 Events &amp; Assertions</span>
+          <button style="font-size:11px; padding:2px 7px;" onclick="clearLogs()">Clear</button>
+        </div>
+        <div id="inspectorLogs" class="scroll"></div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- Reconcile Modal (delivery.reconcile) -->
+<div id="reconcileModal" class="modal-backdrop">
+  <div class="modal">
+    <div class="card-head">
+      <div class="card-title">delivery.reconcile (Unknown Terminal Delivery)</div>
+      <span class="pill red">manual_resend: false</span>
+    </div>
+    <p style="color:var(--muted); margin:6px 0 10px;">
+      Node <span class="mono">node13</span> persisted <span class="mono">injection_intent</span> before writing to terminal, then crashed before receipt.
+      Auto-retry and manual resend return <span class="mono">reconcile_required</span> until node logs and agent facts are inspected.
+    </p>
+    <div class="banner-note warn">
+      <span class="mono">delivery.reconcile</span> only queries node journal and agent facts. It never re-injects commands into the terminal.
+    </div>
+    <div class="actions">
+      <button class="ok" onclick="resolveReconcile('evidence_acked')">Journal Confirms Write + Agent Acked (extra_injections: 0)</button>
+      <button class="primary" onclick="resolveReconcile('confirmed_not_executed')">Confirmed Not Executed (isolate old attempt, new attempt)</button>
+      <button onclick="closeReconcileModal()">Cancel (keep unknown)</button>
+    </div>
+  </div>
+</div>
+
+<!-- New Task Modal -->
+<div id="newTaskModal" class="modal-backdrop">
+  <div class="modal">
+    <div class="card-head">
+      <div class="card-title">task.create (R2 Transactional Task + Delivery)</div>
+      <span class="pill blue">expected_version: 0</span>
+    </div>
+    <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px;">
+      <input id="ntGoal" placeholder="Goal" value="核对档案可见范围" style="background:var(--surface-2); border:1px solid var(--border); border-radius:6px; padding:6px 8px;" />
+      <select id="ntRecipient">
+        <option value="node13/codex">node13/codex (agent · terminal · v2)</option>
+        <option value="myclaw">myclaw (external_bot · direct ack · v2)</option>
+        <option value="node3/legacy-agent">node3/legacy-agent (legacy v1 · chat-only)</option>
+      </select>
+      <input id="ntScope" placeholder="Scope" value="profile/ (forbidden: auth/)" style="background:var(--surface-2); border:1px solid var(--border); border-radius:6px; padding:6px 8px;" />
+      <input id="ntAccept" placeholder="Acceptance" value="跨角色检查 (verifier: qa)" style="background:var(--surface-2); border:1px solid var(--border); border-radius:6px; padding:6px 8px;" />
+    </div>
+    <div class="actions" style="justify-content:flex-end; margin-top:12px;">
+      <button onclick="closeNewTaskModal()">Cancel</button>
+      <button class="primary" onclick="createTask()">Submit task.create</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const PRINCIPALS = {
+  alice: { principal_id: "alice", kind: "human", device_id: "browser-node10", peer: "node10", scopes: ["chat", "task:write", "decision:approve"] },
+  bob: { principal_id: "bob", kind: "human", device_id: "browser-mbp", peer: "mbp-8g", scopes: ["decision:approve"] },
+  qa: { principal_id: "qa", kind: "agent", device_id: "rmux-qa", peer: "node10", scopes: ["task:verify"] },
+  smartbadge: { principal_id: "smartbadge", kind: "device", device_id: "hisense-badge-01", peer: "external", scopes: ["chat"] },
+  smartbadge_alice: { principal_id: "alice", kind: "device", bound_human: "alice", device_id: "hisense-badge-01", peer: "external", scopes: ["chat", "decision:approve"] },
+  myclaw: { principal_id: "myclaw", kind: "external_bot", device_id: "myclaw-gw", peer: "external", scopes: ["chat"] }
+};
+
+let loadedFixtures = null;
+let state = {};
+
+function initialState() {
+  return {
+    view: "desktop",
+    hubMode: "standalone",
+    node10PhantomOnline: true,
+    hubOnline: true,
+    principalKey: "alice",
+    activeTab: "chat",
+    activeFixtureCase: null,
+    activeFixtureExpect: null,
+    roster: [
+      { id: "node10/codex", kind: "agent", peer: "node10", status: "idle", quota: "ok (provider)", protocol: "v2", executor: "rmux" },
+      { id: "node10/agy", kind: "agent", peer: "node10", status: "working", quota: "ok (93%)", protocol: "v2", executor: "rmux" },
+      { id: "node13/codex", kind: "agent", peer: "node13", status: "attention", quota: "ok", protocol: "v2", executor: "rmux" },
+      { id: "qa", kind: "agent", peer: "node10", status: "idle", quota: "ok", protocol: "v2", executor: "rmux" },
+      { id: "myclaw", kind: "external_bot", peer: "external", status: "idle", quota: "api", protocol: "v2", executor: "api" },
+      { id: "smartbadge", kind: "device", peer: "external", status: "online", quota: "n/a", protocol: "v2", executor: "none" },
+      { id: "node3/legacy-agent", kind: "agent", peer: "node3", status: "idle", quota: "unknown", protocol: "v1-legacy", executor: "rmux" }
+    ],
+    messages: [
+      { seq: 498, from: "node10/alice", kind: "say", text: "Ordinary chat stays plain chat. Only explicit task.create enters R2 delivery & SQLite WAL tracking." },
+      { seq: 499, from: "hub", kind: "notice", text: "Negotiated features: [task.v2, decision.v2, artifact.sha256, terminal.inject]. node3/legacy-agent remains chat-only." }
+    ],
+    tasks: [
+      {
+        task_id: "T326",
+        version: 6,
+        goal: "核对档案可见范围",
+        assignee: "node13/codex",
+        verifier: "qa",
+        scope: ["profile/"],
+        forbidden: ["auth/"],
+        acceptance: ["跨角色检查"],
+        baseline: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        business_state: "open",
+        blocked_reason: null,
+        artifacts: [{ ref: "node10/spec.txt", sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", bytes: 3, verified: true }],
+        deliveries: [
+          {
+            delivery_id: "d1",
+            attempt: 1,
+            recipient: "node13/codex",
+            executor_type: "terminal",
+            state: "unknown",
+            events: ["registered", "peer_stored", "artifact_verified", "injection_intent", "unknown"],
+            auto_retry: false,
+            manual_resend: false
+          },
+          {
+            delivery_id: "d2",
+            attempt: 2,
+            recipient: "myclaw",
+            executor_type: "external_bot",
+            state: "acked",
+            events: ["registered", "peer_stored", "acked"],
+            auto_retry: false,
+            manual_resend: false
+          }
+        ]
+      },
+      {
+        task_id: "T327",
+        version: 3,
+        goal: "独立前端表格分页优化 (不受 D1 阻塞)",
+        assignee: "node10/agy",
+        verifier: "qa",
+        scope: ["web/src/components/Table.tsx"],
+        forbidden: [],
+        acceptance: ["vitest 通过"],
+        baseline: "aefe5df",
+        business_state: "in_progress",
+        blocked_reason: null,
+        artifacts: [],
+        deliveries: [
+          {
+            delivery_id: "d3",
+            attempt: 1,
+            recipient: "node10/agy",
+            executor_type: "terminal",
+            state: "acked",
+            events: ["registered", "peer_stored", "injected", "acked"],
+            auto_retry: false,
+            manual_resend: false
+          }
+        ]
+      }
+    ],
+    decisions: [
+      {
+        decision_id: "D1",
+        task_id: "T326",
+        category: "prototype",
+        subject_ref: "proto/v1",
+        revision: 1,
+        client_seen_revision: 1,
+        status: "pending",
+        approvers: ["alice", "bob"],
+        blocks: ["T326"],
+        background: "评审 Room v2 精简 UI 与底层投递证据保留方案",
+        recommended: "approve",
+        rationale: "窄屏与桌面共用同一决策原语，保留完整审计证据",
+        evidence: ["docs/contracts/room-v2-contract.md", "docs/contracts/room-v2-fixtures.json"],
+        no_action: "T326 保持等待，独立任务 T327 继续执行",
+        deadline: "2026-12-26T10:00:00Z (timeout remind_only, never auto-approves)",
+        choices: [
+          { choice_id: "approve", label: "Approve", impact: "解除 T326 阻塞并锁定当前版本" },
+          { choice_id: "reject", label: "Reject", impact: "仅退回关联任务 T326，不影响 T327" }
+        ],
+        resolved_by: null,
+        resolved_choice: null,
+        resolved_reason: null,
+        decisions_recorded: 0,
+        idempotency: {}
+      }
+    ],
+    contextManifest: [
+      { key: "requirements", label: "Requirements (context_refs)", rev: "v1.4", impacted: ["T326"] },
+      { key: "prototype", label: "Prototype", rev: "proto/v1 (rev 1)", impacted: ["T326", "D1"] },
+      { key: "api_contract", label: "Room v2 Contract", rev: "v2.0", impacted: ["T326"] },
+      { key: "adr", label: "Standalone phantom-roomd", rev: "v1.0", impacted: ["Hub"] }
+    ],
+    worktrees: [
+      { path: "/opt/projects/it-t326", branch: "feat/t326", safeToClean: false, reason: "Unmerged + dirty files + local .env.local (protected)" },
+      { path: "/opt/projects/it-w6-portal", branch: "feat/w6-portal", safeToClean: true, reason: "Merged into main (a88b1f8); clean, no locks or active proc" }
+    ],
+    logs: [
+      { kind: "info", text: "[boot] Aligned with docs/contracts/room-v2-contract.md & docs/contracts/room-v2-fixtures.json (19 cases / 95 events)." }
+    ]
+  };
+}
+
+// Pure projector compatible with docs/contracts/room-v2-fixtures.json (used in UI & Node verification)
+function projectFixtureCase(fixtures, caseName) {
+  const byName = Object.fromEntries(fixtures.cases.map(c => [c.name, c]));
+  const chain = [];
+  let cur = byName[caseName];
+  while (cur) {
+    chain.unshift(cur);
+    cur = cur.resume ? byName[cur.resume] : null;
+  }
+
+  const tasks = {};
+  const decisions = {};
+  const seenEvents = new Set();
+  const requests = {};
+  const trace = [];
+  let injections = 0;
+  let extraInjections = 0;
+  let fetches = 0;
+  let registrations = 0;
+  let decisionsRecorded = 0;
+  let lastDecisionWinner = null;
+  let oldApprovalValid = true;
+  let canApprove = true;
+  let legacyChatOnly = false;
+  let autoRetry = false;
+  let manualResend = false;
+  let action = null;
+  let autoMerge = false;
+  let paused = false;
+  let dispatchStopped = false;
+  let rework = [];
+  let unaffected = [];
+
+  for (const c of chain) {
+    const isResumedTarget = (c.name === caseName && chain.length > 1);
+    if (c.initial) {
+      for (const [tid, meta] of Object.entries(c.initial)) {
+        tasks[tid] = {
+          task_id: tid, version: 1, goal: (meta && meta.goal) || tid,
+          assignee: (meta && meta.assignee) || "node10/agy", verifier: "qa",
+          scope: [], forbidden: [], acceptance: [], baseline: "-",
+          business_state: (meta && (meta.stage || meta.status)) || "in_progress", blocked_reason: null,
+          artifacts: [], deliveries: []
+        };
+        unaffected.push(tid);
+      }
+    }
+
+    for (const step of c.steps) {
+      if (step.features && !step.features.includes("task.v2")) {
+        legacyChatOnly = true;
+        trace.push({ kind: "info", title: "hello (legacy v1)", data: { features: step.features, result: step.result || "chat_only" } });
+      }
+      if (step.command) {
+        const cmd = step.command;
+        const r = step.result || "ok";
+        if (r === "reconcile_required") { autoRetry = false; manualResend = false; action = "reconcile"; }
+        if (r === "forbidden") { canApprove = false; }
+        if (r === "remind_only") { paused = true; }
+        trace.push({
+          kind: (r === "ok") ? "ok" : (r === "replay" ? "replay" : (["remind_only", "projection_only", "audit_only"].includes(r) ? "info" : "rejected")),
+          title: `${cmd.kind} (${step.authenticated_as}) -> ${r}`,
+          data: { request_id: cmd.request_id, expected_version: cmd.expected_version, data: cmd.data }
+        });
+      }
+      if (step.event) {
+        const e = step.event;
+        if (seenEvents.has(e.event_id)) continue;
+        seenEvents.add(e.event_id);
+
+        if (!tasks[e.task_id]) {
+          tasks[e.task_id] = {
+            task_id: e.task_id, version: 0, goal: e.task_id, assignee: "-", verifier: "-",
+            scope: [], forbidden: [], acceptance: [], baseline: "-",
+            business_state: "open", blocked_reason: null, artifacts: [], deliveries: []
+          };
+        }
+        const t = tasks[e.task_id];
+        t.version = e.version;
+
+        const findOrCreateDelivery = () => {
+          let d = t.deliveries.find(x => x.delivery_id === e.delivery_id);
+          if (!d) {
+            d = {
+              delivery_id: e.delivery_id, attempt: e.attempt, recipient: e.recipient,
+              executor_type: e.recipient === "myclaw" ? "external_bot" : "terminal",
+              state: "registered", events: [], auto_retry: false, manual_resend: false
+            };
+            t.deliveries.push(d);
+          }
+          return d;
+        };
+
+        switch (e.kind) {
+          case "task.created":
+            Object.assign(t, {
+              goal: e.data.goal, assignee: e.data.assignee, verifier: e.data.verifier,
+              scope: e.data.scope || [], forbidden: e.data.forbidden || [],
+              acceptance: e.data.acceptance || [], baseline: e.data.baseline || "-",
+              artifacts: (e.data.artifacts || []).map(a => ({ ...a, verified: false })),
+              business_state: "open"
+            });
+            break;
+          case "registered": {
+            registrations += 1;
+            const d = findOrCreateDelivery();
+            d.state = "registered"; d.events.push("registered");
+            break;
+          }
+          case "peer_stored": {
+            const d = findOrCreateDelivery();
+            d.state = "peer_stored"; d.events.push("peer_stored");
+            break;
+          }
+          case "artifact_failed": {
+            fetches += 1;
+            const d = findOrCreateDelivery();
+            d.events.push("artifact_failed");
+            break;
+          }
+          case "artifact_verified": {
+            fetches += 1;
+            const d = findOrCreateDelivery();
+            d.events.push("artifact_verified");
+            const art = t.artifacts.find(a => a.ref === e.data.ref);
+            if (art) art.verified = true;
+            break;
+          }
+          case "injection_intent": {
+            const d = findOrCreateDelivery();
+            d.events.push("injection_intent");
+            break;
+          }
+          case "injected": {
+            const d = findOrCreateDelivery();
+            if (!isResumedTarget) injections += 1;
+            d.state = "injected"; d.events.push("injected");
+            break;
+          }
+          case "unknown": {
+            const d = findOrCreateDelivery();
+            d.state = "unknown"; d.events.push("unknown");
+            d.auto_retry = false; d.manual_resend = false;
+            autoRetry = false; manualResend = false; action = "reconcile";
+            break;
+          }
+          case "acked": {
+            const d = findOrCreateDelivery();
+            d.state = "acked"; d.events.push("acked");
+            break;
+          }
+          case "started":
+            t.business_state = "in_progress";
+            break;
+          case "submitted":
+            t.business_state = "in_review";
+            break;
+          case "task.accepted":
+            t.business_state = "done";
+            break;
+          case "task.returned":
+            t.business_state = "in_progress";
+            t.blocked_reason = e.data.reason || "returned";
+            break;
+          case "task.cancelled":
+            t.business_state = "cancelled";
+            dispatchStopped = true;
+            break;
+          case "task.reassigned":
+            t.assignee = e.data.assignee;
+            break;
+          case "retry_scheduled": {
+            const d = findOrCreateDelivery();
+            d.events.push("retry_scheduled");
+            break;
+          }
+          case "decision.opened":
+            decisions[e.data.decision_id] = {
+              ...e.data,
+              task_id: e.task_id,
+              client_seen_revision: e.data.revision,
+              status: "pending",
+              resolved_by: null, resolved_choice: null, resolved_reason: null,
+              decisions_recorded: 0, idempotency: {}
+            };
+            break;
+          case "decision.revised": {
+            const dec = decisions[e.data.decision_id];
+            if (dec) {
+              if (dec.status === "resolved") oldApprovalValid = false;
+              Object.assign(dec, e.data);
+              dec.status = "pending";
+              dec.resolved_by = null; dec.resolved_choice = null;
+            }
+            break;
+          }
+          case "decision.resolved": {
+            const dec = decisions[e.data.decision_id];
+            if (dec) {
+              dec.status = "resolved";
+              dec.resolved_by = e.actor_id;
+              dec.resolved_choice = e.data.choice_id;
+              dec.resolved_reason = e.data.reason;
+              dec.decisions_recorded += 1;
+              decisionsRecorded += 1;
+              lastDecisionWinner = e.actor_id;
+              if (e.data.choice_id === "reject" && dec.blocks) {
+                rework = [...dec.blocks];
+                for (const bid of dec.blocks) {
+                  if (tasks[bid]) tasks[bid].blocked_reason = `Rejected by ${dec.decision_id}`;
+                }
+              }
+            }
+            break;
+          }
+        }
+        trace.push({
+          kind: e.kind === "unknown" || e.kind === "artifact_failed" ? "rejected" : "ok",
+          title: `event #${e.seq} ${e.kind} (v${e.version})`,
+          data: { event_id: e.event_id, actor_id: e.actor_id, delivery_id: e.delivery_id, attempt: e.attempt, data: e.data }
+        });
+      }
+      if (step.replay_ids) {
+        trace.push({ kind: "replay", title: `sync replay (${step.replay_ids.length} deduped events)`, data: { replay_ids: step.replay_ids } });
+      }
+    }
+  }
+
+  return {
+    caseName,
+    tasks: Object.values(tasks),
+    decisions: Object.values(decisions),
+    trace,
+    expect: byName[caseName].expect,
+    metrics: {
+      injections, extraInjections, fetches, registrations, decisionsRecorded,
+      lastDecisionWinner, oldApprovalValid, canApprove, legacyChatOnly,
+      autoRetry, manualResend, action, autoMerge, paused, dispatchStopped, rework, unaffected
+    }
+  };
+}
+
+function logEvent(kind, title, payload) {
+  const ts = new Date().toTimeString().slice(0, 8);
+  const body = payload ? "\n" + JSON.stringify(payload, null, 2) : "";
+  state.logs.unshift({ kind, text: `[${ts}] ${title}${body}` });
+  if (state.logs.length > 60) state.logs.pop();
+  renderInspector();
+}
+
+function currentPrincipal() { return PRINCIPALS[state.principalKey]; }
+
+function setView(v) {
+  state.view = v;
+  document.getElementById("btnViewDesktop").classList.toggle("active", v === "desktop");
+  document.getElementById("btnViewCompact").classList.toggle("active", v === "compact");
+  document.getElementById("stage").classList.toggle("compact-mode", v === "compact");
+  renderAll();
+}
+
+function setHubMode(mode) {
+  state.hubMode = mode;
+  state.node10PhantomOnline = true;
+  state.hubOnline = true;
+  document.getElementById("btnHubStandalone").classList.toggle("active", mode === "standalone");
+  document.getElementById("btnHubEmbedded").classList.toggle("active", mode === "embedded");
+  logEvent("info", `hub.mode -> ${mode}`, { exclusive_data_dir_lock: true, auto_promote_on_disconnect: false });
+  renderAll();
+}
+
+function simulatePhantomRestart() {
+  state.node10PhantomOnline = !state.node10PhantomOnline;
+  if (state.hubMode === "embedded") {
+    state.hubOnline = state.node10PhantomOnline;
+    logEvent(state.hubOnline ? "ok" : "rejected",
+      state.hubOnline ? "node10 phantom-server resumed (embedded Hub back)" : "node10 phantom-server restarted -> EMBEDDED HUB DOWN",
+      { external_clients_connected: state.hubOnline }
+    );
+  } else {
+    state.hubOnline = true;
+    logEvent("ok",
+      state.node10PhantomOnline ? "node10 peer reconnected to phantom-roomd" : "node10 Phantom restarted -> phantom-roomd STAYS UP",
+      { node10_executor_online: state.node10PhantomOnline, external_clients_connected: true }
+    );
+  }
+  renderAll();
+}
+
+function setPrincipal(key) {
+  state.principalKey = key;
+  document.getElementById("principalSelect").value = key;
+  logEvent("info", `auth.principal -> ${key}`, currentPrincipal());
+  renderAll();
+}
+
+function setTab(tab) {
+  state.activeTab = tab;
+  ["chat", "decisions", "r4", "r1"].forEach(t => {
+    document.getElementById("tab-" + t).classList.toggle("active", t === tab);
+  });
+  document.getElementById("chatComposer").style.display = tab === "chat" ? "flex" : "none";
+  renderMain();
+}
+
+function resolveDecision(decisionId, choiceId, overrideReqId, overrideRev, overridePrincipalKey) {
+  const d = state.decisions.find(x => x.decision_id === decisionId);
+  if (!d) return "not_found";
+  const p = overridePrincipalKey ? PRINCIPALS[overridePrincipalKey] : currentPrincipal();
+  const reqId = overrideReqId || ("req-" + Math.random().toString(36).slice(2, 7));
+  const expectedRev = overrideRev !== undefined ? overrideRev : d.client_seen_revision;
+
+  if (!state.hubOnline) {
+    logEvent("rejected", "decision.resolve -> hub_unreachable");
+    return "hub_unreachable";
+  }
+
+  const hasScope = p.scopes.includes("decision:approve");
+  const isApprover = (d.approvers || []).includes(p.principal_id);
+  const deviceUnbound = p.kind === "device" && !p.bound_human;
+  if (!hasScope || !isApprover || deviceUnbound) {
+    logEvent("rejected", "decision.resolve -> forbidden", {
+      authenticated_as: p.principal_id, kind: p.kind, scopes: p.scopes,
+      reason: deviceUnbound ? "device credential alone cannot approve" : "not authorized approver"
+    });
+    return "forbidden";
+  }
+
+  const idemKey = `main:${p.principal_id}:${reqId}`;
+  if (d.idempotency[idemKey]) {
+    const prev = d.idempotency[idemKey];
+    if (prev.choice_id === choiceId && prev.expected_revision === expectedRev) {
+      logEvent("replay", "decision.resolve -> replay", { authenticated_as: p.principal_id, request_id: reqId, choice_id: choiceId });
+      return "replay";
+    }
+    logEvent("rejected", "decision.resolve -> idempotency_conflict", {
+      authenticated_as: p.principal_id, request_id: reqId, prev: prev.choice_id, attempted: choiceId
+    });
+    return "idempotency_conflict";
+  }
+
+  if (expectedRev !== d.revision) {
+    logEvent("rejected", "decision.resolve -> revision_conflict", {
+      decision_id: d.decision_id, expected_revision: expectedRev, current_revision: d.revision
+    });
+    return "revision_conflict";
+  }
+
+  if (d.status !== "pending") {
+    logEvent("rejected", "decision.resolve -> already_resolved", {
+      decision_id: d.decision_id, authenticated_as: p.principal_id, winner: d.resolved_by
+    });
+    return "already_resolved";
+  }
+
+  d.status = "resolved";
+  d.resolved_by = p.bound_human ? `${p.bound_human} (via ${p.device_id})` : p.principal_id;
+  d.resolved_choice = choiceId;
+  d.resolved_reason = choiceId === "approve" ? "Verified impact and evidence" : "Requested revision";
+  d.decisions_recorded += 1;
+  d.idempotency[idemKey] = { choice_id: choiceId, expected_revision: expectedRev };
+
+  for (const tid of (d.blocks || [])) {
+    const t = state.tasks.find(x => x.task_id === tid);
+    if (t) {
+      if (choiceId === "reject") {
+        t.business_state = "blocked";
+        t.blocked_reason = `Decision ${d.decision_id} rejected`;
+      } else if (t.business_state === "blocked") {
+        t.business_state = "open";
+        t.blocked_reason = null;
+      }
+    }
+  }
+
+  logEvent("ok", "decision.resolve -> ok (SQLite WAL tx)", {
+    v: 2, room_id: "main", task_id: d.task_id, request_id: reqId, kind: "decision.resolve",
+    data: { decision_id: d.decision_id, choice_id: choiceId, expected_revision: expectedRev, reason: d.resolved_reason }
+  });
+  renderAll();
+  return "ok";
+}
+
+function bumpDecisionRevision() {
+  const d = state.decisions[0];
+  if (!d) return;
+  d.revision += 1;
+  if (d.status === "resolved") {
+    d.status = "pending";
+    d.resolved_by = null;
+    d.resolved_choice = null;
+  }
+  logEvent("info", `decision.revised -> rev ${d.revision} (stale view still on rev ${d.client_seen_revision})`, {
+    decision_id: d.decision_id, revision: d.revision, old_approval_valid: false
+  });
+  renderAll();
+}
+
+function reloadDecisionRevision() {
+  const d = state.decisions[0];
+  if (!d) return;
+  d.client_seen_revision = d.revision;
+  logEvent("info", `reloaded decision ${d.decision_id} at rev ${d.revision}`);
+  renderAll();
+}
+
+function runQuickScenario(name) {
+  if (loadedFixtures && loadedFixtures.cases.some(c => c.name === name)) {
+    document.getElementById("fixtureCaseSelect").value = name;
+    replaySelectedFixture();
+    if (name === "device_only") setView("compact");
+    return;
+  }
+  state = initialState();
+  if (name === "terminal_crash") {
+    setTab("chat");
+    logEvent("rejected", "terminal_crash: d1 unknown -> auto_retry=false, manual_resend=false, action=reconcile");
+  } else if (name === "bot") {
+    setTab("chat"); setPrincipal("myclaw");
+    logEvent("ok", "bot: myclaw acked directly from peer_stored (injections=0, task=open)");
+  } else if (name === "race") {
+    setTab("decisions");
+    const r1 = resolveDecision("D1", "approve", "r1", 1, "alice");
+    const r2 = resolveDecision("D1", "reject", "r2", 1, "bob");
+    const r3 = resolveDecision("D1", "approve", "r1", 1, "alice");
+    const r4 = resolveDecision("D1", "reject", "r1", 1, "alice");
+    logEvent("info", "race assertions", { alice_ok: r1, bob_already_resolved: r2, alice_replay: r3, alice_conflict: r4, decisions_recorded: state.decisions[0].decisions_recorded });
+  } else if (name === "stale") {
+    setTab("decisions");
+    state.decisions[0].revision = 2; state.decisions[0].client_seen_revision = 1;
+    resolveDecision("D1", "approve", "r-stale", 1, "alice");
+  } else if (name === "device_only") {
+    setView("compact"); setTab("decisions"); setPrincipal("smartbadge");
+    resolveDecision("D1", "approve", "r-badge", 1, "smartbadge");
+  }
+  renderAll();
+}
+
+function replaySelectedFixture() {
+  if (!loadedFixtures) return;
+  const name = document.getElementById("fixtureCaseSelect").value;
+  if (!name) return;
+  const proj = projectFixtureCase(loadedFixtures, name);
+  state.activeFixtureCase = name;
+  state.activeFixtureExpect = proj.expect;
+  if (proj.tasks.length > 0) state.tasks = proj.tasks;
+  if (proj.decisions.length > 0) {
+    state.decisions = proj.decisions;
+    if (["race", "stale", "device_only", "reopen", "dependency", "timeout", "first_run", "final_acceptance"].includes(name)) {
+      setTab("decisions");
+    } else {
+      setTab("chat");
+    }
+  } else {
+    setTab("chat");
+  }
+  state.logs = proj.trace.slice().reverse().map(t => ({
+    kind: t.kind,
+    text: `${t.title}\n${JSON.stringify(t.data, null, 2)}`
+  }));
+  state.logs.unshift({
+    kind: "ok",
+    text: `[fixture:${name}] expect:\n${JSON.stringify(proj.expect, null, 2)}`
+  });
+  renderAll();
+}
+
+function attachFixtures(data) {
+  loadedFixtures = data;
+  const sel = document.getElementById("fixtureCaseSelect");
+  sel.disabled = false;
+  sel.innerHTML = data.cases.map(c => `<option value="${c.name}">${c.name}${c.resume ? ` (resume:${c.resume})` : ""}</option>`).join("");
+  document.getElementById("btnReplayFixture").disabled = false;
+  logEvent("ok", `Loaded docs/contracts/room-v2-fixtures.json (${data.cases.length} cases)`, { principals: Object.keys(data.principals) });
+}
+
+function loadFixtureFromFile(ev) {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try { attachFixtures(JSON.parse(reader.result)); }
+    catch (e) { logEvent("rejected", "Failed to parse JSON", { error: String(e) }); }
+  };
+  reader.readAsText(file);
+}
+
+function resetAll() {
+  state = initialState();
+  setView("desktop"); setHubMode("standalone"); setPrincipal("alice"); setTab("chat");
+  renderAll();
+}
+
+function openReconcileModal() { document.getElementById("reconcileModal").classList.add("open"); }
+function closeReconcileModal() { document.getElementById("reconcileModal").classList.remove("open"); }
+function resolveReconcile(action) {
+  const t = state.tasks.find(x => x.deliveries.some(d => d.state === "unknown"));
+  if (!t) { closeReconcileModal(); return; }
+  const d = t.deliveries.find(x => x.state === "unknown");
+  if (action === "evidence_acked") {
+    d.state = "acked";
+    d.events.push("injected", "acked");
+    logEvent("ok", "delivery.reconcile -> ok (evidence: journal/write1, extra_injections: 0)", { delivery_id: d.delivery_id, task_state: t.business_state });
+  } else {
+    d.state = "archived";
+    t.deliveries.push({
+      delivery_id: d.delivery_id + "-att" + (d.attempt + 1), attempt: d.attempt + 1, recipient: d.recipient,
+      executor_type: "terminal", state: "injected", events: ["registered", "peer_stored", "injection_intent", "injected"],
+      auto_retry: false, manual_resend: false
+    });
+    logEvent("ok", "delivery.reconcile -> isolated old attempt and dispatched new attempt", { delivery_id: d.delivery_id });
+  }
+  closeReconcileModal();
+  renderAll();
+}
+
+function openNewTaskModal() {
+  if (!currentPrincipal().scopes.includes("task:write")) {
+    logEvent("rejected", "task.create -> forbidden", { authenticated_as: currentPrincipal().principal_id, scopes: currentPrincipal().scopes });
+    return;
+  }
+  document.getElementById("newTaskModal").classList.add("open");
+}
+function closeNewTaskModal() { document.getElementById("newTaskModal").classList.remove("open"); }
+function createTask() {
+  const goal = document.getElementById("ntGoal").value.trim() || "Untitled";
+  const recipient = document.getElementById("ntRecipient").value;
+  const isLegacy = recipient.includes("legacy");
+  const isBot = recipient === "myclaw";
+  const id = "T" + (328 + state.tasks.length);
+  state.tasks.unshift({
+    task_id: id, version: 1, goal, assignee: recipient, verifier: "qa",
+    scope: [document.getElementById("ntScope").value.trim()], forbidden: [],
+    acceptance: [document.getElementById("ntAccept").value.trim()],
+    baseline: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    business_state: "open", blocked_reason: null, artifacts: [],
+    deliveries: [{
+      delivery_id: `d-${id}`, attempt: 1, recipient,
+      executor_type: isBot ? "external_bot" : (isLegacy ? "legacy_v1" : "terminal"),
+      state: isLegacy ? "legacy_chat_only" : (isBot ? "acked" : "peer_stored"),
+      events: isLegacy ? ["chat_only_no_ack_capability"] : (isBot ? ["registered", "peer_stored", "acked"] : ["registered", "peer_stored"]),
+      auto_retry: false, manual_resend: false
+    }]
+  });
+  logEvent("ok", `task.create -> ${id} (SQLite WAL task+delivery tx)`, { recipient, legacy: isLegacy });
+  closeNewTaskModal();
+  renderAll();
+}
+
+function sendChat() {
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!text || !state.hubOnline) return;
+  const p = currentPrincipal();
+  const nextSeq = state.messages[state.messages.length - 1].seq + 1;
+  state.messages.push({ seq: nextSeq, from: `${p.peer}/${p.principal_id}`, kind: "say", text });
+  input.value = "";
+  logEvent("ok", `chat.post -> seq #${nextSeq} (JSONL, not a task)`, { from: p.principal_id, text });
+  renderMain();
+}
+
+function cleanWorktree(idx) {
+  const wt = state.worktrees[idx];
+  if (!wt.safeToClean) return;
+  state.worktrees.splice(idx, 1);
+  logEvent("ok", "worktree.clean -> removed after user confirmation (branch preserved)", { path: wt.path, branch: wt.branch });
+  renderMain();
+}
+
+function renderRoster() {
+  document.getElementById("rosterList").innerHTML = state.roster.map(r => {
+    const offline = (!state.hubOnline) || (r.peer === "node10" && !state.node10PhantomOnline);
+    const pillClass = offline ? "red" : (r.status === "attention" ? "amber" : (r.status === "working" ? "blue" : "green"));
+    return `<div class="roster-item ${offline ? "offline" : ""}">
+      <div><div class="roster-name">${r.id}</div><div class="roster-sub">${r.kind} · ${r.protocol} · quota: ${r.quota}</div></div>
+      <span class="pill ${pillClass}">${offline ? "offline" : r.status}</span>
+    </div>`;
+  }).join("");
+
+  const p = currentPrincipal();
+  document.getElementById("principalScopeBox").innerHTML = `
+    <div class="mono" style="font-weight:600;">${p.principal_id} (${p.kind})</div>
+    <div class="meta" style="margin-top:4px;">device: ${p.device_id}</div>
+    <div class="actions" style="margin-top:6px;">${p.scopes.map(s => `<span class="pill blue">${s}</span>`).join("")}</div>`;
+
+  const hubBadge = document.getElementById("hubBadge");
+  const hubStatePill = document.getElementById("hubStatePill");
+  const compactHub = document.getElementById("compactHubLabel");
+  if (!state.hubOnline) {
+    hubBadge.className = "pill red"; hubBadge.innerHTML = `<span class="dot"></span>Embedded Hub DOWN`;
+    hubStatePill.className = "pill red"; hubStatePill.textContent = "DOWN";
+    compactHub.className = "pill red"; compactHub.textContent = "Hub DOWN";
+  } else if (state.hubMode === "standalone") {
+    hubBadge.className = "pill green"; hubBadge.innerHTML = `<span class="dot"></span>phantom-roomd (Standalone Hub)`;
+    hubStatePill.className = "pill green"; hubStatePill.textContent = state.node10PhantomOnline ? "Online" : "Hub UP / node10 Off";
+    compactHub.className = "pill green"; compactHub.textContent = "roomd UP";
+  } else {
+    hubBadge.className = "pill blue"; hubBadge.innerHTML = `<span class="dot"></span>Embedded Hub (in phantom-server)`;
+    hubStatePill.className = "pill blue"; hubStatePill.textContent = "Embedded";
+    compactHub.className = "pill blue"; compactHub.textContent = "Embedded";
+  }
+  document.getElementById("hubModeExplain").innerHTML = state.hubMode === "standalone"
+    ? `Standalone <span class="mono">phantom-roomd</span>. node10 Phantom connects as peer; restarting Phantom keeps external clients online.`
+    : `Embedded in <span class="mono">phantom-server</span>. Zero extra daemon for single host, but restarting node10 drops external clients.`;
+  document.getElementById("compactPrincipalLabel").textContent = `${p.principal_id} · ${p.kind}`;
+  document.getElementById("pendingDecisionCount").textContent = state.decisions.filter(d => d.status === "pending").length;
+}
+
+function renderDeliverySteps(d) {
+  if (d.state === "legacy_chat_only") return `<span class="pill amber">Legacy v1: no ack capability</span>`;
+  const isTerminal = d.executor_type === "terminal";
+  const order = isTerminal ? ["registered", "peer_stored", "injected", "acked"] : ["registered", "peer_stored", "acked"];
+  const parts = order.map(step => {
+    if (d.state === "unknown" && step === "injected") return `<span class="step err">UNKNOWN</span>`;
+    return `<span class="step ${d.events.includes(step) ? "done" : ""}">${step}</span>`;
+  });
+  if (!isTerminal) parts.splice(2, 0, `<span class="step skip">injected (terminal only)</span>`);
+  return `<div class="steps">${parts.join('<span class="sep">&gt;</span>')}</div>`;
+}
+
+function renderMain() {
+  const el = document.getElementById("mainContent");
+  if (!state.hubOnline) {
+    el.innerHTML = `<div class="card alert-red"><div class="card-title">Room Hub Disconnected</div>
+      <p style="color:var(--muted);">Embedded Hub stopped with node10 Phantom restart. Switch to <b>Standalone roomd</b> or resume node10.</p></div>`;
+    return;
+  }
+
+  const fixtureBanner = state.activeFixtureCase
+    ? `<div class="banner-note ok">Active Fixture Case: <span class="mono"><b>${state.activeFixtureCase}</b></span> | expect: <span class="mono">${JSON.stringify(state.activeFixtureExpect)}</span></div>`
+    : "";
+
+  if (state.activeTab === "chat") {
+    const tasksHtml = state.tasks.map(t => {
+      const bizPill = t.business_state === "done" ? "green" : (["blocked", "cancelled"].includes(t.business_state) ? "red" : (t.business_state === "in_progress" ? "blue" : "amber"));
+      return `<div class="card ${t.deliveries.some(d => d.state === "unknown") ? "alert-red" : "alert-blue"}">
+        <div class="card-head">
+          <div><span class="mono" style="color:var(--accent); font-weight:700;">${t.task_id}</span><span class="card-title" style="margin-left:6px;">${t.goal}</span></div>
+          <div style="display:flex; gap:5px; flex-wrap:wrap;"><span class="pill ${bizPill}">task: ${t.business_state}</span><span class="pill">v${t.version}</span></div>
+        </div>
+        <div class="meta">
+          <span>assignee: ${t.assignee}</span><span>verifier: ${t.verifier}</span>
+          <span class="mono">baseline: ${(t.baseline || "-").slice(0, 10)}</span>
+        </div>
+        ${t.blocked_reason ? `<div class="banner-note err" style="margin-top:8px; margin-bottom:0;">${t.blocked_reason}</div>` : ""}
+        ${t.deliveries.map(d => `<div class="delivery-box">
+          <div class="meta" style="justify-content:space-between;">
+            <span><b>${d.recipient}</b> (${d.executor_type}) · <span class="mono">${d.delivery_id} / attempt ${d.attempt}</span></span>
+            <span class="pill ${d.state === "unknown" ? "red" : (d.state === "acked" ? "green" : "amber")}">${d.state}</span>
+          </div>
+          ${renderDeliverySteps(d)}
+          ${d.state === "unknown" ? `<div class="actions">
+            <button disabled>One-Click Resend (LOCKED)</button>
+            <button class="danger" onclick="openReconcileModal()">delivery.reconcile</button>
+          </div>` : ""}
+        </div>`).join("")}
+      </div>`;
+    }).join("");
+
+    const msgsHtml = state.messages.map(m => `<div class="msg ${m.kind === "notice" ? "notice" : ""}">
+      <div class="msg-head"><span class="msg-author">${m.from}</span><span class="mono">seq #${m.seq}</span></div>
+      <div>${m.text}</div>
+    </div>`).join("");
+
+    el.innerHTML = `${fixtureBanner}<div class="panel-title" style="margin-bottom:8px;">Explicit Tasks (R2)</div>${tasksHtml}<div class="panel-title" style="margin:14px 0 8px;">Room Chat Stream (JSONL)</div>${msgsHtml}`;
+  } else if (state.activeTab === "decisions") {
+    const p = currentPrincipal();
+    el.innerHTML = fixtureBanner + state.decisions.map(d => {
+      const isStale = d.client_seen_revision !== d.revision;
+      const deviceBlocked = p.kind === "device" && !p.bound_human;
+      return `<div class="card ${isStale ? "alert-amber" : (d.status === "pending" ? "alert-blue" : "")}">
+        <div class="card-head">
+          <div><span class="mono" style="color:var(--purple); font-weight:700;">${d.decision_id}</span><span class="card-title" style="margin-left:6px;">${d.subject_ref} (rev ${d.revision})</span></div>
+          <div style="display:flex; gap:5px;"><span class="pill purple">${d.category}</span><span class="pill ${d.status === "pending" ? "amber" : "green"}">${d.status}</span></div>
+        </div>
+        <div class="meta">
+          <span>approvers: ${(d.approvers || []).join(", ")}</span>
+          <span>blocks: ${(d.blocks || []).join(", ") || "none"}</span>
+          <span class="mono">client rev: ${d.client_seen_revision}</span>
+        </div>
+        <p style="margin:8px 0 4px;"><b>Background:</b> ${d.background}</p>
+        <p style="margin:4px 0;"><b>Recommended:</b> ${d.recommended} (${d.rationale})</p>
+        <p style="margin:4px 0; color:var(--muted);"><b>No action:</b> ${d.no_action}</p>
+        ${isStale ? `<div class="banner-note warn" style="margin-top:8px;">Server rev ${d.revision} != client rev ${d.client_seen_revision}. <button class="warn" style="margin-left:6px;" onclick="reloadDecisionRevision()">Reload rev ${d.revision}</button></div>` : ""}
+        ${deviceBlocked ? `<div class="banner-note err" style="margin-top:8px;">Principal <span class="mono">smartbadge</span> (device-only) cannot approve. Server returns <span class="mono">forbidden</span>.</div>` : ""}
+        ${d.status === "resolved" ? `<div class="banner-note ok" style="margin-top:8px;">Resolved: <b>${d.resolved_choice}</b> by <b>${d.resolved_by}</b> (recorded: ${d.decisions_recorded}).</div>` : ""}
+        ${(d.choices || []).map(ch => `<div class="option-row">
+          <div><div style="font-weight:600;">${ch.label} (<span class="mono">${ch.choice_id}</span>)</div><div class="roster-sub">${ch.impact}</div></div>
+          <button class="${ch.choice_id === "approve" ? "primary" : "danger"}" onclick="resolveDecision('${d.decision_id}', '${ch.choice_id}')">${ch.label}</button>
+        </div>`).join("")}
+        <div class="actions" style="margin-top:10px;"><button onclick="bumpDecisionRevision()">Simulate decision.revised (rev ${d.revision + 1})</button></div>
+      </div>`;
+    }).join("");
+  } else if (state.activeTab === "r4") {
+    el.innerHTML = `<div class="banner-note">R4 Reserved Evolution Points (docs/contracts/room-v2-contract.md §5): context_refs, availability/quota, worktree_id/cleanup_report, patch_ref/replay_evidence, collaboration_mode.</div>
+      <div class="card"><div class="card-title">context_refs (Versioned Shared Context)</div>
+        <div class="kv-grid">${state.contextManifest.map(c => `<div class="kv"><div class="kv-k">${c.label}</div><div class="kv-v">${c.rev}</div><div class="roster-sub">Impacts: ${c.impacted.join(", ")}</div></div>`).join("")}</div>
+      </div>
+      <div class="card"><div class="card-title">worktree_id &amp; cleanup_report (Safe GC Checklist)</div>
+        ${state.worktrees.map((wt, i) => `<div class="option-row">
+          <div><div class="mono" style="font-weight:600;">${wt.path} (${wt.branch})</div><div class="roster-sub">${wt.reason}</div></div>
+          <button class="${wt.safeToClean ? "ok" : ""}" ${wt.safeToClean ? "" : "disabled"} onclick="cleanWorktree(${i})">${wt.safeToClean ? "Confirm Clean" : "Protected"}</button>
+        </div>`).join("")}
+      </div>`;
+  } else if (state.activeTab === "r1") {
+    el.innerHTML = `<div class="banner-note">R1 ships independently in Phantom Workstation. Room preview only states visible scope and provides an opaque session jump; target re-verifies owner, workspace, and session binding.</div>
+      <div class="card">
+        <div class="card-head"><div class="card-title">Room Preview vs Terminal Reply Recovery</div><span class="pill blue">Zero Hub Coupling</span></div>
+        <div class="kv-grid">
+          <div class="kv"><div class="kv-k">Room Peek Scope</div><div class="kv-v">Current Screen Only</div></div>
+          <div class="kv"><div class="kv-k">Terminal Scrollback</div><div class="kv-v">2,000 lines (local)</div></div>
+          <div class="kv"><div class="kv-k">rmux History</div><div class="kv-v">1,015 / 50,000 lines</div></div>
+          <div class="kv"><div class="kv-k">Alternate Screen</div><div class="kv-v">codex: off / agy: on</div></div>
+        </div>
+        <div class="banner-note warn" style="margin-top:10px;">peek, Room membership, and handoff permissions NEVER grant access to personal Codex session records.</div>
+        <div class="actions"><button class="primary" onclick="logEvent('info', 'r1.jump -> open Phantom local terminal Reply Drawer (owner-only auth)')">Open in Phantom Terminal Reply Drawer</button></div>
+      </div>`;
+  }
+}
+
+function renderInspector() {
+  document.getElementById("inspectorLogs").innerHTML = state.logs.map(l => `<div class="log-item ${l.kind}">${l.text}</div>`).join("");
+}
+function clearLogs() { state.logs = []; renderInspector(); }
+function renderAll() { renderRoster(); renderMain(); renderInspector(); }
+
+state = initialState();
+renderAll();
+if (typeof fetch === "function") {
+  fetch("../contracts/room-v2-fixtures.json").then(r => r.ok ? r.json() : null).then(d => { if (d && d.cases) attachFixtures(d); }).catch(() => {
+    document.getElementById("fixtureCaseSelect").innerHTML = `<option value="">file:// mode: click "Load JSON"</option>`;
+  });
+}
+</script>
+</body>
+</html>

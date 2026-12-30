@@ -1,10 +1,10 @@
 import {
   type FlushResult,
   flushSessionWrites,
-} from "@/modules/ai/lib/sessions";
-import { flushPersist } from "@/modules/ai/store/chatStore";
-import type { Tab } from "@/modules/tabs";
-import { leafHasForegroundProcess, leafIds } from "@/modules/terminal";
+} from "@/features/ai/lib/sessions";
+import { flushPersist } from "@/features/ai/store/chatStore";
+import type { Tab } from "@/shell/tabs";
+import { leafHasForegroundProcess, leafIds } from "@/features/terminal";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   type RefObject,

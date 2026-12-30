@@ -23,7 +23,7 @@ import {
   TerminalIcon,
   ToolsIcon,
 } from "@hugeicons/core-free-icons";
-import { useChatStore } from "@/modules/ai/store/chatStore";
+import { useChatStore } from "@/features/ai/store/chatStore";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { DynamicToolUIPart, ToolUIPart } from "ai";
 import type { ComponentProps, ReactNode } from "react";

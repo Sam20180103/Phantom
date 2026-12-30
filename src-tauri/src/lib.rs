@@ -1,6 +1,6 @@
 pub mod modules;
 
-use modules::{agent, fs, git, history, lsp, net, pty, secrets, shell, workspace};
+use modules::{agent, fs, git, history, lsp, net, pty, room_bridge, secrets, shell, workspace};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -196,9 +196,7 @@ pub fn run() {
                 window.state::<net::AiStreamState>().cancel_window(window.label());
             }
         })
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        // Skip restoring VISIBLE — frontend calls window.show() after first
+        // Skip restoring VISIBLE - frontend calls window.show() after first
         // paint so the user never sees a transparent window-shadow flash on
         // Windows/Linux.
         .plugin(
@@ -235,6 +233,7 @@ pub fn run() {
             Ok(())
         })
         .manage(net::AiStreamState::default())
+        .manage(room_bridge::RoomBridgeState::default())
         .manage(pty::PtyState::default())
         .manage(pty::NativePtyStream::default())
         .manage(modules::window_presentation::WindowPresentationState::default())
@@ -335,6 +334,8 @@ pub fn run() {
             open_settings_window,
             agent::agent_enable_hooks,
             agent::agent_hooks_status,
+            agent::agent_detect_local,
+            agent::agent_install_mcp_config,
             secrets::secrets_get,
             secrets::secrets_set,
             secrets::secrets_delete,
@@ -344,6 +345,14 @@ pub fn run() {
             net::ai_http_stream,
             net::ai_http_cancel,
             net::ai_http_ack,
+            room_bridge::room_probe,
+            room_bridge::room_save_trusted_ca,
+            room_bridge::room_load_trusted_ca,
+            room_bridge::room_pair,
+            room_bridge::room_http_request,
+            room_bridge::room_ws_connect,
+            room_bridge::room_ws_send,
+            room_bridge::room_ws_close,
             history::history_suggest,
             history::history_commands,
             history::history_record,
@@ -360,6 +369,9 @@ pub fn run() {
                     modules::window_presentation::macos::uninstall();
                     if let Some(state) = app.try_state::<lsp::LspState>() {
                         state.kill_all();
+                    }
+                    if let Some(state) = app.try_state::<room_bridge::RoomBridgeState>() {
+                        state.close_all();
                     }
                 }
                 // macOS delivers "Open With" files here, not as argv (cold and

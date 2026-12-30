@@ -145,12 +145,14 @@ pub async fn git_discard(
 pub async fn git_commit(
     repo_root: String,
     message: String,
+    amend: Option<bool>,
     workspace: Option<WorkspaceEnv>,
     app: AppHandle,
 ) -> Result<GitCommitResult, String> {
     let workspace = WorkspaceEnv::from_option(workspace);
+    let amend = amend.unwrap_or(false);
     blocking(app, move |r| {
-        operations::commit(r, &repo_root, &message, &workspace).map_err(Into::into)
+        operations::commit(r, &repo_root, &message, amend, &workspace).map_err(Into::into)
     })
     .await
 }

@@ -5,7 +5,7 @@ const ST_FINAL: u8 = b'\\';
 
 const OSC_MAX: usize = 2048;
 
-const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "pi", "opencode", "grok"];
+const DEFAULT_AGENTS: &[&str] = &["claude", "codex", "gemini", "agy", "pi", "opencode", "grok"];
 
 // OSC 777 marker our agent hooks emit. Legacy 3-field `notify;Terax;<event>`
 // (Claude) or 4-field `notify;Terax;<agent>;<event>` (Codex/Gemini/Pi).
@@ -212,6 +212,12 @@ impl AgentDetector {
                 }
                 let cmd = pt.strip_prefix(b"C;").unwrap_or(b"");
                 if let Some(agent) = self.match_agent(cmd) {
+                    // ponytail: agy hooks execute in headless `agy --hub` (no /dev/tty),
+                    // so OSC 777 `finished` never reaches this PTY; arming `started` here
+                    // pins agy as busy forever. Re-enable once agy hooks emit to the client TTY.
+                    if agent == "agy" {
+                        return;
+                    }
                     self.armed = true;
                     self.status = Status::Working;
                     emit(Transition::Started { agent });
@@ -390,6 +396,29 @@ mod tests {
             run(&mut d, &osc("777;notify;Terax;pi;finished")),
             vec![Transition::Finished]
         );
+    }
+
+    #[test]
+    fn agy_marker_self_arms_and_drives_status() {
+        let mut d = AgentDetector::new();
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;agy;working")),
+            vec![started("agy")]
+        );
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;agy;attention")),
+            vec![Transition::Attention]
+        );
+        assert_eq!(
+            run(&mut d, &osc("777;notify;Terax;agy;finished")),
+            vec![Transition::Finished]
+        );
+    }
+
+    #[test]
+    fn osc133_does_not_arm_agy_as_busy() {
+        let mut d = AgentDetector::new();
+        assert_eq!(run(&mut d, &osc("133;C;agy")), vec![]);
     }
 
     #[test]

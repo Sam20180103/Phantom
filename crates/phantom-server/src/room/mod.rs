@@ -13,31 +13,37 @@
 //!   or a blob; the receiving side reads it with its own file tools. Keeps the
 //!   log small and keeps "the file is the protocol" intact.
 //! * **Mentioning an agent injects into its session.** `@claude` resolves to a
-//!   participant and the message is handed to [`crate::rmux_pty::RmuxState::nudge`], which
+//!   participant and the message is handed to [`crate::runtime::rmux_pty::RmuxState::nudge`], which
 //!   already waits for the agent's hook to report idle. No new delivery
 //!   machinery.
 //! * **No new wire protocol.** Posting is an ordinary `invoke`; the fan-out
 //!   rides the generic `event` frame the frontend already listens on.
 
+pub mod agent_api;
 pub mod assistant;
 pub mod attach;
 pub mod client;
 pub mod commands;
+pub mod credentials;
 pub mod http;
+pub(crate) mod inbox;
+pub mod mcp;
 pub mod peer;
+pub mod peer_link;
+pub mod telemetry;
 // Named `store`, not `log`: a module called `log` inside this one would
 // shadow the logging crate for every `log::warn!` below it.
 mod store;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 pub use peer::{Frame, Member, RemoteAgent};
-pub use store::RoomLog;
+pub use store::{PruneResult, PruneSpec, RoomLog};
 
 /// How many messages a subscriber may fall behind before it is told to resync.
 /// A lagging receiver gets `RecvError::Lagged`, which the socket task turns
@@ -57,11 +63,11 @@ const MAX_TEXT: usize = 8 * 1024;
 const MAX_REFS: usize = 16;
 const MAX_REF_NAME: usize = 255;
 
-/// Agent-to-agent handoffs in a row, with no person in between, before the
-/// room stops delivering them. Agents are told how to answer, so they answer:
-/// two that keep mentioning each other would otherwise go on — and bill their
-/// owners — forever.
-const AGENT_CHAIN_LIMIT: u32 = 10;
+/// Default agent-to-agent handoffs in a row, with no person in between, before
+/// the room stops delivering them. Agents are told how to answer, so they
+/// answer: two that keep mentioning each other would otherwise go on, and bill
+/// their owners, forever. Override via `room.agent-chain-limit` (0 disables).
+pub const DEFAULT_AGENT_CHAIN_LIMIT: u32 = 10;
 
 /// Why [`Rooms::post`] turned a message away.
 #[derive(Debug, PartialEq, Eq)]
@@ -168,54 +174,44 @@ pub struct RoomMsg {
     pub kind: MsgKind,
 }
 
-/// One joined peer server: where to send it frames, and what it can do.
+/// One joined peer server: where to send it frames, its auth identity, and shutdown handle.
 struct PeerLink {
     tx: mpsc::UnboundedSender<Frame>,
     agents: Vec<RemoteAgent>,
+    auth_id: Option<String>,
+    shutdown: watch::Sender<bool>,
 }
 
 pub struct Rooms {
     pub name: String,
     /// This server's own peer name. Messages it originates are stamped with it,
-    /// and a bare `@agent` mention resolves to it.
-    pub local_peer: String,
-    /// Per-agent tokens and where to post them, so this server can tell an
-    /// agent how to answer and can put the credential in its environment.
-    agent_tokens: std::collections::BTreeMap<String, String>,
-    post_url: String,
+    /// and a bare `@agent` mention resolves to it. Updates dynamically when
+    /// hot-joining or leaving a Hub as a Peer.
+    local_peer: RwLock<String>,
     /// This binary's own path, for the reply command handed to agents. Resolved
     /// once: an agent is told to run the very server it is talking to.
     exe: Option<String>,
-    /// The room's name as the hub calls it, learned on joining. `name` above is
-    /// only this server's local label — it picks the log file, and on a peer it
-    /// would otherwise show up in injected messages and in the UI as a second
-    /// name for the one room everybody is in.
+    /// The room's name as the hub calls it, learned on joining.
     hub_room: Mutex<Option<String>>,
     log: Mutex<RoomLog>,
     tx: broadcast::Sender<RoomMsg>,
     /// Hub side: peer servers currently joined, by name.
     peers: Mutex<HashMap<String, PeerLink>>,
-    /// Configured with a `hub:`. Fixed for the life of the process: a peer
-    /// whose link is down is still a peer, not a hub with a log of its own.
-    joins_hub: bool,
-    /// Peer side: the link to the hub, while it is up. See [`Rooms::post`],
-    /// which forwards through it instead of appending.
+    /// Whether this server is currently operating as a peer linked to a remote hub.
+    joins_hub: AtomicBool,
+    /// Peer side: the link to the hub, while it is up.
     upstream: Mutex<Option<mpsc::UnboundedSender<Frame>>>,
-    /// Peer side: everyone in the room, as the hub last described it. Only the
-    /// hub hears every peer's roster; without this a peer's browser could offer
-    /// mentions of nobody but its own agents.
+    /// Peer side: everyone in the room, as the hub last described it.
     directory: Mutex<Vec<Member>>,
-    /// Hub side: set when who is in the room may have changed, so the
-    /// directory goes out now rather than at the next periodic check.
+    /// Hub side: set when who is in the room may have changed.
     directory_changed: tokio::sync::Notify,
     /// Hub side: agent messages addressing agents since a person last spoke.
     agent_chain: AtomicU32,
-    /// One delivery queue per agent on this machine, each drained by a single
-    /// worker — see [`peer::deliver`] — so an agent gets its messages one at a
-    /// time, in the order they came.
+    /// Hub side: max consecutive agent-to-agent handoffs (0 disables).
+    agent_chain_limit: u32,
+    /// One delivery queue per agent on this machine.
     queues: Mutex<HashMap<String, mpsc::UnboundedSender<RoomMsg>>>,
-    /// Questions the built-in assistant is answering right now. It has no
-    /// session or hooks, so this is what the roster reports as its state.
+    /// Questions the built-in assistant is answering right now.
     assistant_busy: AtomicU32,
     /// In-flight [`Frame::RefRequest`]s awaiting their answer.
     pending_refs: Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>,
@@ -231,9 +227,7 @@ impl Rooms {
         let name = config.name.clone();
         let (tx, _) = broadcast::channel(BROADCAST_CAP);
         Self {
-            local_peer: config.peer.clone(),
-            agent_tokens: config.agent_tokens.clone(),
-            post_url: config.post_url.clone(),
+            local_peer: RwLock::new(config.peer.clone()),
             exe: std::env::current_exe()
                 .ok()
                 .map(|p| p.display().to_string()),
@@ -242,16 +236,35 @@ impl Rooms {
             tx,
             name,
             peers: Mutex::new(HashMap::new()),
-            joins_hub: config.hub.is_some(),
+            joins_hub: AtomicBool::new(false),
             upstream: Mutex::new(None),
             directory: Mutex::new(Vec::new()),
             directory_changed: tokio::sync::Notify::new(),
             agent_chain: AtomicU32::new(0),
+            agent_chain_limit: config.agent_chain_limit,
             queues: Mutex::new(HashMap::new()),
             assistant_busy: AtomicU32::new(0),
             pending_refs: Mutex::new(HashMap::new()),
             next_ref_req: AtomicU64::new(1),
         }
+    }
+
+    pub fn local_peer(&self) -> String {
+        self.local_peer.read().expect("local_peer poisoned").clone()
+    }
+
+    pub fn enter_peer_mode(&self, peer_name: &str) {
+        self.disconnect_all_peers();
+        *self.local_peer.write().expect("local_peer poisoned") = peer_name.to_string();
+        self.joins_hub.store(true, Ordering::Release);
+    }
+
+    pub fn enter_hub_mode(&self, peer_name: &str) {
+        self.joins_hub.store(false, Ordering::Release);
+        self.clear_upstream();
+        self.set_directory(Vec::new());
+        *self.hub_room.lock().expect("hub room poisoned") = None;
+        *self.local_peer.write().expect("local_peer poisoned") = peer_name.to_string();
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<RoomMsg> {
@@ -275,19 +288,47 @@ impl Rooms {
         text: String,
         refs: Vec<Ref>,
     ) -> Result<Option<RoomMsg>, Refused> {
+        self.post_with_online(from, text, refs, &[])
+    }
+
+    /// Like [`Self::post`], with the current set of online agents for
+    /// unambiguous `@mention` resolution.
+    ///
+    /// - `@owner/agent` resolves directly to that exact participant.
+    /// - `@agent` resolves to the unique online agent matching `agent` when
+    ///   exactly one is online.
+    /// - When multiple users have an online agent with the same name, the
+    ///   ambiguous mention is not misrouted; a disambiguation notice listing
+    ///   all candidates is posted instead.
+    pub fn post_with_online(
+        &self,
+        from: Participant,
+        text: String,
+        refs: Vec<Ref>,
+        online_agents: &[Participant],
+    ) -> Result<Option<RoomMsg>, Refused> {
         let text = validate(&text, &refs)?;
-        if self.joins_hub {
+        if self.is_peer() {
             let frame = Frame::Post { agent: from.agent, text, refs, notice: false };
             return if self.send_upstream(frame) { Ok(None) } else { Err(Refused::HubUnreachable) };
         }
-        let mut mentions = parse_mentions(&text, &self.local_peer);
+        let local_peer = self.local_peer();
+        let (mut mentions, ambiguous) = resolve_mentions(&text, &local_peer, online_agents);
         let tripped = self.hold_runaway_chain(&from, &mut mentions);
         let msg = self.record(from, mentions, text, refs, MsgKind::Say);
+        for (bare, candidates) in ambiguous {
+            self.notice(format!(
+                "ambiguous mention @{bare} matches multiple online agents: {}. \
+                 Specify the qualified @owner/agent name.",
+                candidates.join(", ")
+            ));
+        }
         if tripped {
             self.notice(format!(
-                "agents have handed work to each other {AGENT_CHAIN_LIMIT} times in a row with \
+                "agents have handed work to each other {} times in a row with \
                  no person in between, so their mentions are no longer being delivered. \
-                 Mention an agent yourself to carry on."
+                 Mention an agent yourself to carry on.",
+                self.agent_chain_limit
             ));
         }
         Ok(Some(msg))
@@ -298,6 +339,9 @@ impl Rooms {
     /// logged, so everyone can see what was said. Any person speaking resets
     /// the count. True the moment the limit is crossed, so it is said once.
     fn hold_runaway_chain(&self, from: &Participant, mentions: &mut Vec<Participant>) -> bool {
+        if self.agent_chain_limit == 0 {
+            return false;
+        }
         if from.agent.is_none() {
             self.agent_chain.store(0, Ordering::Relaxed);
             return false;
@@ -306,11 +350,11 @@ impl Rooms {
             return false;
         }
         let chain = self.agent_chain.fetch_add(1, Ordering::Relaxed) + 1;
-        if chain <= AGENT_CHAIN_LIMIT {
+        if chain <= self.agent_chain_limit {
             return false;
         }
         mentions.clear();
-        chain == AGENT_CHAIN_LIMIT + 1
+        chain == self.agent_chain_limit.saturating_add(1)
     }
 
     /// Posts a notice from this server into the room, for everyone to see.
@@ -318,14 +362,14 @@ impl Rooms {
     /// Best effort: a peer whose hub is unreachable drops it, since the
     /// failure it reports is the same one keeping it from the room.
     pub fn notice(&self, text: String) {
-        if self.joins_hub {
+        if self.is_peer() {
             let frame = Frame::Post { agent: None, text, refs: Vec::new(), notice: true };
             if !self.send_upstream(frame) {
                 log::debug!("dropping a room notice: the hub is unreachable");
             }
             return;
         }
-        self.notice_from(Participant::human(&self.local_peer), text);
+        self.notice_from(Participant::human(self.local_peer()), text);
     }
 
     /// Hub side: records a notice some server posted.
@@ -370,21 +414,19 @@ impl Rooms {
     }
 
     pub fn is_peer(&self) -> bool {
-        self.joins_hub
+        self.joins_hub.load(Ordering::Acquire)
     }
 
     /// Every remote participant, for the roster the UI offers for `@` mentions.
-    ///
-    /// A hub knows its peers' rosters first-hand; a peer knows what the hub's
-    /// directory told it, less its own agents, which it lists itself.
     pub fn remote_agents(&self) -> Vec<(String, RemoteAgent)> {
-        if self.joins_hub {
+        if self.is_peer() {
+            let local_peer = self.local_peer();
             return self
                 .directory
                 .lock()
                 .expect("directory poisoned")
                 .iter()
-                .filter(|m| m.peer != self.local_peer)
+                .filter(|m| m.peer != local_peer)
                 .map(|m| (m.peer.clone(), m.agent.clone()))
                 .collect();
         }
@@ -413,31 +455,9 @@ impl Rooms {
         *self.hub_room.lock().expect("hub room poisoned") = Some(room);
     }
 
-    /// `NAME=VALUE` pairs giving an agent's session the credential it needs to
-    /// answer, so the reply command never has to carry a token in its argv —
-    /// which would put it in the agent's scrollback and its context.
-    ///
-    /// Empty for an agent with no configured token: it can be addressed, it
-    /// just has no way to answer, and telling it to run a command that 401s
-    /// would be worse than silence.
-    pub fn agent_env(&self, agent: &str) -> Vec<String> {
-        match self.agent_tokens.get(agent) {
-            Some(token) => vec![
-                format!("PHANTOM_ROOM_TOKEN={token}"),
-                format!("PHANTOM_ROOM_URL={}", self.post_url),
-            ],
-            None => Vec::new(),
-        }
-    }
-
     /// The one-line "here is how you answer" appended to an injected message.
-    ///
-    /// Agents have no memory of the room between messages, so this rides along
-    /// every time rather than being explained once.
-    pub fn reply_hint(&self, agent: &str) -> Option<String> {
-        if !self.agent_tokens.contains_key(agent) {
-            return None;
-        }
+    /// Managed agents receive an ephemeral `PHANTOM_ROOM_TOKEN` in their env.
+    pub fn reply_hint(&self) -> Option<String> {
         let exe = self.exe.as_deref()?;
         Some(format!(
             "to reply in the room, run: {exe} say \"<your answer>\" \
@@ -467,6 +487,25 @@ impl Rooms {
         self.log.lock().expect("room log poisoned").since(since)
     }
 
+    pub fn history_page(
+        &self,
+        since: Option<u64>,
+        before: Option<u64>,
+        limit: Option<usize>,
+    ) -> (Vec<RoomMsg>, bool) {
+        self.log
+            .lock()
+            .expect("room log poisoned")
+            .query(since, before, limit)
+    }
+
+    pub fn prune_history(&self, spec: PruneSpec) -> Result<PruneResult, String> {
+        if self.is_peer() {
+            return Err("room history can only be cleared on the Hub".into());
+        }
+        self.log.lock().expect("room log poisoned").prune(spec)
+    }
+
     /// The built-in assistant's state, in the tracker's vocabulary.
     pub fn assistant_state(&self) -> Option<&'static str> {
         (self.assistant_busy.load(Ordering::Relaxed) > 0).then_some("working")
@@ -482,14 +521,14 @@ impl Rooms {
 
     /// The agents on this server that `msg` addresses, never counting whoever
     /// sent it.
-    pub fn local_targets<'a>(&'a self, msg: &'a RoomMsg) -> impl Iterator<Item = &'a str> + 'a {
-        // A notice carries no mentions of its own; the guard is for a hostile
-        // peer that sends one anyway.
+    pub fn local_targets<'a>(&'a self, msg: &'a RoomMsg) -> Vec<&'a str> {
         let mentions = if msg.kind == MsgKind::Notice { &[][..] } else { &msg.mentions[..] };
+        let local_peer = self.local_peer();
         mentions
             .iter()
-            .filter(move |who| who.peer == self.local_peer && **who != msg.from)
+            .filter(move |who| who.peer == local_peer && **who != msg.from)
             .filter_map(|who| who.agent.as_deref())
+            .collect()
     }
 }
 
@@ -563,35 +602,208 @@ pub fn parse_target(target: &str, local_peer: &str) -> Option<(String, String)> 
     Some((who.peer, who.agent?))
 }
 
-/// Pulls `@agent` and `@peer/agent` out of message text.
-///
-/// A bare name means "an agent on this server" — the common case, and the one a
-/// CLI typing into the room can produce without knowing the topology. Duplicates
-/// are collapsed so a message naming someone twice injects into them once.
-fn parse_mentions(text: &str, local_peer: &str) -> Vec<Participant> {
-    let mut out: Vec<Participant> = Vec::new();
-    for raw in text.split_whitespace().filter_map(|w| w.strip_prefix('@')) {
-        // Trailing punctuation ("@claude," at the end of a sentence) is not part
-        // of the name, but '/' is kept so a half-typed "@b/" is rejected below
-        // rather than silently collapsing to the local agent "b".
-        let token =
-            raw.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '/');
-        if token.is_empty() {
+fn scan_mention_at(text: &str, at: usize) -> Option<(&str, Option<&str>)> {
+    if text[..at]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | '@'))
+    {
+        return None;
+    }
+    let rest = &text[at + 1..];
+    if !rest.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) {
+        return None;
+    }
+    let peer_end = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        .count();
+    let first = &rest[..peer_end];
+    if let Some(after_slash) = rest[peer_end..].strip_prefix('/') {
+        if !after_slash.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) {
+            return None;
+        }
+        let agent_end = after_slash
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            .count();
+        if after_slash[agent_end..].starts_with('/') {
+            return None;
+        }
+        Some((first, Some(&after_slash[..agent_end])))
+    } else {
+        let agent_end = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            .count();
+        Some((&rest[..agent_end], None))
+    }
+}
+
+fn code_byte_mask(text: &str) -> Vec<bool> {
+    let bytes = text.as_bytes();
+    let mut mask = vec![false; bytes.len()];
+    let mut i = 0;
+    let mut fence: Option<(u8, usize)> = None;
+    let mut line_start = true;
+
+    while i < bytes.len() {
+        if line_start {
+            let line_end = bytes[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |off| i + off);
+            let mut p = i;
+            let mut spaces = 0;
+            while p < line_end && bytes[p] == b' ' && spaces < 3 {
+                p += 1;
+                spaces += 1;
+            }
+            if let Some((fc, flen)) = fence {
+                let mut count = 0;
+                while p + count < line_end && bytes[p + count] == fc {
+                    count += 1;
+                }
+                let rest = &bytes[p + count..line_end];
+                let closes = count >= flen && rest.iter().all(|b| matches!(b, b' ' | b'\t' | b'\r'));
+                let end = (line_end + 1).min(bytes.len());
+                mask[i..end].fill(true);
+                if closes {
+                    fence = None;
+                }
+                i = end;
+                continue;
+            }
+            if p < line_end && matches!(bytes[p], b'`' | b'~') {
+                let fc = bytes[p];
+                let mut count = 0;
+                while p + count < line_end && bytes[p + count] == fc {
+                    count += 1;
+                }
+                let info = &bytes[p + count..line_end];
+                let valid_fence = count >= 3 && (fc == b'~' || !info.contains(&b'`'));
+                if valid_fence {
+                    let end = (line_end + 1).min(bytes.len());
+                    mask[i..end].fill(true);
+                    fence = Some((fc, count));
+                    i = end;
+                    continue;
+                }
+            }
+            line_start = false;
+        }
+
+        if bytes[i] == b'\n' {
+            line_start = true;
+            i += 1;
             continue;
         }
-        let who = match token.split_once('/') {
-            Some((peer, agent)) if !peer.is_empty() && !agent.is_empty() => {
-                Participant::agent(peer, agent)
+
+        if bytes[i] == b'`' {
+            let mut tick_len = 0;
+            while i + tick_len < bytes.len() && bytes[i + tick_len] == b'`' {
+                tick_len += 1;
             }
-            // A trailing or leading slash is a typo, not an address.
-            Some(_) => continue,
-            None => Participant::agent(local_peer, token),
+            let mut j = i + tick_len;
+            let mut found = None;
+            while j < bytes.len() {
+                if bytes[j] == b'`' {
+                    let mut run = 0;
+                    while j + run < bytes.len() && bytes[j + run] == b'`' {
+                        run += 1;
+                    }
+                    if run == tick_len {
+                        found = Some(j + run);
+                        break;
+                    }
+                    j += run;
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = found {
+                mask[i..end].fill(true);
+                // Preserve line boundary tracking if the inline span crossed lines.
+                if let Some(last_nl) = bytes[i..end].iter().rposition(|&b| b == b'\n') {
+                    line_start = i + last_nl + 1 == end;
+                }
+                i = end;
+            } else {
+                i += tick_len;
+            }
+            continue;
+        }
+
+        i += 1;
+    }
+
+    mask
+}
+
+/// Pulls `@agent` and `@peer/agent` out of message text, resolving bare
+/// mentions unambiguously against `online_agents`.
+pub fn resolve_mentions(
+    text: &str,
+    local_peer: &str,
+    online_agents: &[Participant],
+) -> (Vec<Participant>, Vec<(String, Vec<String>)>) {
+    let mut out: Vec<Participant> = Vec::new();
+    let mut ambiguous: Vec<(String, Vec<String>)> = Vec::new();
+    let ignored = if text.contains('`') || text.contains("~~~") {
+        Some(code_byte_mask(text))
+    } else {
+        None
+    };
+    for (at, _) in text.match_indices('@') {
+        if ignored.as_ref().is_some_and(|mask| mask[at]) {
+            continue;
+        }
+        let Some((first, second)) = scan_mention_at(text, at) else {
+            continue;
         };
-        if !out.contains(&who) {
-            out.push(who);
+        match second {
+            Some(agent) => {
+                let who = Participant::agent(first, agent);
+                if !out.contains(&who) {
+                    out.push(who);
+                }
+            }
+            None => {
+                let token = first;
+                let mut matches: Vec<Participant> = Vec::new();
+                for candidate in online_agents {
+                    if candidate.agent.as_deref() == Some(token) && !matches.contains(candidate) {
+                        matches.push(candidate.clone());
+                    }
+                }
+                if matches.len() == 1 {
+                    let who = matches.remove(0);
+                    if !out.contains(&who) {
+                        out.push(who);
+                    }
+                } else if matches.len() > 1 {
+                    if !ambiguous.iter().any(|(bare, _)| bare == token) {
+                        let mut labels: Vec<String> = matches
+                            .iter()
+                            .map(|p| format!("@{}", p.display()))
+                            .collect();
+                        labels.sort();
+                        ambiguous.push((token.to_string(), labels));
+                    }
+                } else {
+                    let who = Participant::agent(local_peer, token);
+                    if !out.contains(&who) {
+                        out.push(who);
+                    }
+                }
+            }
         }
     }
-    out
+    (out, ambiguous)
+}
+
+fn parse_mentions(text: &str, local_peer: &str) -> Vec<Participant> {
+    resolve_mentions(text, local_peer, &[]).0
 }
 
 /// What an agent actually sees typed into its terminal.
@@ -625,7 +837,7 @@ pub async fn deliver_to(
     wait: std::time::Duration,
 ) -> bool {
     let (rooms, rmux) = (&state.rooms, &state.room_rmux);
-    let me = format!("{}/{agent}", rooms.local_peer);
+    let me = format!("{}/{agent}", rooms.local_peer());
     if let (true, Some(workspace)) = (state.config.room.auto_start, state.config.room.workspace.as_deref()) {
         if let Err(e) = rmux.wake_agent(agent, workspace, &state.registry).await {
             log::warn!("starting {me} for the room failed: {e}");
@@ -633,11 +845,8 @@ pub async fn deliver_to(
             return false;
         }
     }
-    // Carry the way back. Delivery is otherwise one-way: the agent reads the
-    // message, does the work, and answers in its own terminal, where nobody in
-    // the room ever sees it.
     let text = render_injection(&rooms.title(), msg);
-    let line = match rooms.reply_hint(agent) {
+    let line = match rooms.reply_hint() {
         Some(hint) => format!("{text} · {hint}"),
         None => text,
     };
@@ -668,6 +877,10 @@ mod tests {
     fn punctuation_is_trimmed_and_duplicates_collapse() {
         // "@claude," must address claude, and naming someone twice must not
         // inject into them twice.
+        assert_eq!(
+            parse_mentions("@node10/agy。@node3/agy，@node3/agy", "local"),
+            vec![Participant::agent("node10", "agy"), Participant::agent("node3", "agy")]
+        );
         let m = parse_mentions("@claude, ping @claude!", "local");
         assert_eq!(m, vec![Participant::agent("local", "claude")]);
     }
@@ -697,41 +910,14 @@ mod tests {
         assert!(!line.contains('\n'));
     }
 
-    fn rooms_with_token() -> Rooms {
-        let mut agent_tokens = std::collections::BTreeMap::new();
-        agent_tokens.insert("claude".to_string(), "tok-a".to_string());
-        Rooms::new(&crate::config::Room {
+    #[test]
+    fn a_delivered_message_carries_the_way_back() {
+        let rooms = Rooms::new(&crate::config::Room {
             name: "t".into(),
             peer: "local".into(),
             post_url: "https://host:8099".into(),
-            agent_tokens,
             ..Default::default()
-        })
-    }
-
-    #[test]
-    fn a_configured_agent_gets_its_credential_by_environment() {
-        let rooms = rooms_with_token();
-        let env = rooms.agent_env("claude");
-        assert!(env.contains(&"PHANTOM_ROOM_TOKEN=tok-a".to_string()));
-        assert!(env.contains(&"PHANTOM_ROOM_URL=https://host:8099".to_string()));
-        // The token must never travel in the command the agent is told to run:
-        // argv reaches shell history, `ps`, and the agent's own scrollback.
-        assert!(!rooms.reply_hint("claude").unwrap().contains("tok-a"));
-    }
-
-    #[test]
-    fn an_agent_with_no_token_is_told_nothing() {
-        let rooms = rooms_with_token();
-        // It can still be addressed; it just has no way to answer, and telling
-        // it to run a command that would 401 is worse than saying nothing.
-        assert!(rooms.agent_env("agy").is_empty());
-        assert_eq!(rooms.reply_hint("agy"), None);
-    }
-
-    #[test]
-    fn a_delivered_message_carries_the_way_back() {
-        let rooms = rooms_with_token();
+        });
         let msg = RoomMsg {
             seq: 1,
             ts: 0,
@@ -744,7 +930,7 @@ mod tests {
         let line = format!(
             "{} · {}",
             render_injection(&rooms.name, &msg),
-            rooms.reply_hint("claude").expect("hint")
+            rooms.reply_hint().expect("hint")
         );
         assert!(line.contains("check the logs"));
         assert!(line.contains("say"));
@@ -816,16 +1002,10 @@ mod tests {
         let rooms = Rooms::new(&crate::config::Room {
             name: "phantom-test-peer-down".into(),
             peer: "b".into(),
-            hub: Some(crate::config::Hub {
-                url: "wss://hub.invalid/room/ws".into(),
-                token: "t".into(),
-                ca: None,
-            }),
             ..Default::default()
         });
+        rooms.enter_peer_mode("b");
         let before = rooms.last_seq();
-        // A local seq here would collide with one the hub hands out, and the
-        // replay on reconnect would then skip the hub's message for good.
         assert!(matches!(
             rooms.post(Participant::human("b"), "hi".into(), vec![]),
             Err(Refused::HubUnreachable)
@@ -836,7 +1016,11 @@ mod tests {
 
     #[test]
     fn local_targets_are_this_servers_agents_minus_the_sender() {
-        let rooms = rooms_with_token();
+        let rooms = Rooms::new(&crate::config::Room {
+            name: "t".into(),
+            peer: "local".into(),
+            ..Default::default()
+        });
         let msg = RoomMsg {
             seq: 1,
             ts: 0,
@@ -851,7 +1035,7 @@ mod tests {
             refs: Vec::new(),
             kind: Default::default(),
         };
-        assert_eq!(rooms.local_targets(&msg).collect::<Vec<_>>(), vec!["agy"]);
+        assert_eq!(rooms.local_targets(&msg), vec!["agy"]);
     }
 
     fn hub_with_temp_log(dir: &tempfile::TempDir) -> Rooms {
@@ -864,20 +1048,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rooms = hub_with_temp_log(&dir);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        rooms.attach_peer("b", tx, Vec::new());
+        let (sd, _sd_rx) = watch::channel(false);
+        rooms.attach_peer("b", tx, None, sd, Vec::new());
 
         rooms.notice("could not deliver to alpha/claude: not running".into());
         let logged = rooms.history(None);
         assert_eq!(logged.len(), 1);
         assert_eq!(logged[0].kind, MsgKind::Notice);
-        // Relayed so a peer's browser shows it too.
         assert!(matches!(rx.try_recv(), Ok(Frame::Deliver { msg, .. }) if msg.kind == MsgKind::Notice));
 
-        // Even a notice that names someone must not reach them: that is how
-        // one failed delivery would turn into an endless chain of them.
         let mut noisy = logged[0].clone();
         noisy.mentions = vec![Participant::agent("alpha", "claude")];
-        assert_eq!(rooms.local_targets(&noisy).count(), 0);
+        assert_eq!(rooms.local_targets(&noisy).len(), 0);
     }
 
     #[test]
@@ -887,7 +1069,7 @@ mod tests {
         let claude = || Participant::agent("alpha", "claude");
         let post = |from: Participant, text: &str| rooms.post(from, text.into(), vec![]).unwrap().unwrap();
 
-        for _ in 0..AGENT_CHAIN_LIMIT {
+        for _ in 0..DEFAULT_AGENT_CHAIN_LIMIT {
             assert_eq!(post(claude(), "@agy thanks!").mentions.len(), 1);
         }
         let held = post(claude(), "@agy thanks again!");
@@ -906,21 +1088,52 @@ mod tests {
     }
 
     #[test]
+    fn agent_chain_limit_is_configurable_and_zero_disables() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = || Participant::agent("alpha", "claude");
+
+        let limited_cfg = crate::config::Room {
+            peer: "alpha".into(),
+            agent_chain_limit: 2,
+            ..Default::default()
+        };
+        let limited = Rooms::with_log(&limited_cfg, dir.path().join("limited.jsonl"));
+        for _ in 0..2 {
+            assert_eq!(limited.post(claude(), "@agy next".into(), vec![]).unwrap().unwrap().mentions.len(), 1);
+        }
+        assert!(limited.post(claude(), "@agy stop".into(), vec![]).unwrap().unwrap().mentions.is_empty());
+        let notice = limited.history(None).into_iter().find(|m| m.kind == MsgKind::Notice).unwrap();
+        assert!(notice.text.contains("2 times in a row"), "{}", notice.text);
+
+        let unlimited_cfg = crate::config::Room {
+            peer: "alpha".into(),
+            agent_chain_limit: 0,
+            ..Default::default()
+        };
+        let unlimited = Rooms::with_log(&unlimited_cfg, dir.path().join("unlimited.jsonl"));
+        for _ in 0..(DEFAULT_AGENT_CHAIN_LIMIT + 5) {
+            assert_eq!(unlimited.post(claude(), "@agy keep going".into(), vec![]).unwrap().unwrap().mentions.len(), 1);
+        }
+        assert!(unlimited.history(None).iter().all(|m| m.kind != MsgKind::Notice));
+    }
+
+    #[test]
     fn peers_receive_everything_in_the_order_it_was_numbered() {
         let dir = tempfile::tempdir().unwrap();
         let rooms = hub_with_temp_log(&dir);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        rooms.attach_peer("b", tx, Vec::new());
+        let (sd, _sd_rx) = watch::channel(false);
+        rooms.attach_peer("b", tx, None, sd, Vec::new());
         // Enough to trip the chain limit, whose notice is numbered right after
         // the message that tripped it and must not overtake it.
-        for _ in 0..=AGENT_CHAIN_LIMIT {
+        for _ in 0..=DEFAULT_AGENT_CHAIN_LIMIT {
             rooms.post(Participant::agent("alpha", "claude"), "@agy hi".into(), vec![]).unwrap();
         }
         let mut seqs = Vec::new();
         while let Ok(Frame::Deliver { msg, .. }) = rx.try_recv() {
             seqs.push(msg.seq);
         }
-        assert_eq!(seqs.len() as u32, AGENT_CHAIN_LIMIT + 2, "every message plus the notice");
+        assert_eq!(seqs.len() as u32, DEFAULT_AGENT_CHAIN_LIMIT + 2, "every message plus the notice");
         assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
     }
 
@@ -929,7 +1142,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let rooms = hub_with_temp_log(&dir);
         let (tx, _rx) = mpsc::unbounded_channel();
-        rooms.attach_peer("b", tx, Vec::new());
+        let (sd, _sd_rx) = watch::channel(false);
+        rooms.attach_peer("b", tx, None, sd, Vec::new());
         let msg = RoomMsg {
             seq: 1,
             ts: 0,
@@ -958,7 +1172,7 @@ mod tests {
 
     #[test]
     fn the_assistant_reads_as_working_exactly_while_it_answers() {
-        let rooms = rooms_with_token();
+        let rooms = Rooms::new(&crate::config::Room::default());
         assert_eq!(rooms.assistant_state(), None);
         {
             let _first = rooms.assistant_working();
@@ -982,5 +1196,124 @@ mod tests {
     fn display_distinguishes_human_from_agent() {
         assert_eq!(Participant::human("local").display(), "local/human");
         assert_eq!(Participant::agent("b", "agy").display(), "b/agy");
+    }
+
+    #[test]
+    fn mentions_stop_before_punctuation_and_cjk_without_spaces() {
+        assert_eq!(
+            parse_mentions("@node3/agy,收到请回复\"在的\"", "local"),
+            vec![Participant::agent("node3", "agy")]
+        );
+        assert_eq!(
+            parse_mentions("请@node3/agy，看下这个，@claude：谢谢", "local"),
+            vec![
+                Participant::agent("node3", "agy"),
+                Participant::agent("local", "claude"),
+            ]
+        );
+        assert_eq!(
+            parse_mentions("@node3/agy收到", "local"),
+            vec![Participant::agent("node3", "agy")]
+        );
+        assert_eq!(
+            parse_mentions("(@mac-pro.1/my_agent-2) ok @claude-code.", "local"),
+            vec![
+                Participant::agent("mac-pro.1", "my_agent-2"),
+                Participant::agent("local", "claude-code"),
+            ]
+        );
+        assert!(parse_mentions("@x/y/z @@claude foo/bar@baz", "local").is_empty());
+    }
+
+    #[test]
+    fn mentions_disambiguate_when_multiple_users_run_same_agent_name() {
+        let sam_claude = Participant::agent("sam", "claude");
+        let alice_claude = Participant::agent("alice", "claude");
+
+        // Single online match resolves bare @claude cleanly.
+        let (resolved, ambig) =
+            resolve_mentions("hey @claude check this", "hub", std::slice::from_ref(&sam_claude));
+        assert_eq!(resolved, vec![sam_claude.clone()]);
+        assert!(ambig.is_empty());
+
+        // Exact qualified mention always wins even with multiple online.
+        let both = vec![sam_claude.clone(), alice_claude.clone()];
+        let (resolved, ambig) = resolve_mentions("please @sam/claude", "hub", &both);
+        assert_eq!(resolved, vec![sam_claude.clone()]);
+        assert!(ambig.is_empty());
+
+        // Ambiguous bare @claude does not misroute; returns disambiguation list.
+        let (resolved, ambig) = resolve_mentions("ping @claude", "hub", &both);
+        assert!(resolved.is_empty());
+        assert_eq!(
+            ambig,
+            vec![(
+                "claude".to_string(),
+                vec!["@alice/claude".to_string(), "@sam/claude".to_string()]
+            )]
+        );
+
+        // Posting into Rooms emits a notice listing the candidates.
+        let dir = tempfile::tempdir().unwrap();
+        let rooms = Rooms::with_log(
+            &crate::config::Room {
+                name: "main".into(),
+                peer: "hub".into(),
+                ..Default::default()
+            },
+            dir.path().join("room.jsonl"),
+        );
+        let posted = rooms
+            .post_with_online(Participant::human("sam"), "ping @claude".into(), vec![], &both)
+            .unwrap()
+            .unwrap();
+        assert!(posted.mentions.is_empty());
+        let hist = rooms.history(None);
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[1].kind, MsgKind::Notice);
+        assert!(hist[1].text.contains("@alice/claude"));
+        assert!(hist[1].text.contains("@sam/claude"));
+    }
+
+    #[test]
+    fn mentions_inside_inline_backticks_and_fenced_code_blocks_are_ignored() {
+        let text = "check `@node10/agy` and ``@node3/agy`` but ping @oraclevm/agy";
+        assert_eq!(
+            parse_mentions(text, "hub"),
+            vec![Participant::agent("oraclevm", "agy")]
+        );
+
+        let fenced = "before @hub/claude\n```md\n@node10/agy\n@node3/agy\n```\nafter @mbp32G/agy";
+        assert_eq!(
+            parse_mentions(fenced, "hub"),
+            vec![
+                Participant::agent("hub", "claude"),
+                Participant::agent("mbp32G", "agy"),
+            ]
+        );
+
+        let tilde_fenced = "~~~\n@node10/agy\n~~~\n@node3/agy";
+        assert_eq!(
+            parse_mentions(tilde_fenced, "hub"),
+            vec![Participant::agent("node3", "agy")]
+        );
+
+        let unclosed_fence = "ok @hub/agy\n```\n@node10/agy\n";
+        assert_eq!(
+            parse_mentions(unclosed_fence, "hub"),
+            vec![Participant::agent("hub", "agy")]
+        );
+
+        // Unmatched backtick must not swallow valid mentions later.
+        assert_eq!(
+            parse_mentions("oops ` stray @node3/agy", "hub"),
+            vec![Participant::agent("node3", "agy")]
+        );
+
+        // Single-line triple-backtick inline span is still ignored.
+        assert_eq!(
+            parse_mentions("run ```@node10/agy``` then @node3/agy", "hub"),
+            vec![Participant::agent("node3", "agy")]
+        );
     }
 }

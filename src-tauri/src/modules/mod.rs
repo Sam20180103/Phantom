@@ -8,6 +8,7 @@ pub mod history;
 pub mod lsp;
 pub mod net;
 mod ipc_body;
+pub mod room_bridge;
 pub mod secrets;
 pub mod shell;
 pub mod window_presentation;

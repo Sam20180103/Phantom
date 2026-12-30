@@ -117,7 +117,7 @@ fn stage_then_commit_produces_log_entry() {
     assert!(entry.staged);
     assert!(!entry.untracked);
 
-    let commit = operations::commit(&fx.registry, &fx.repo_str(), "add a", &fx.workspace)
+    let commit = operations::commit(&fx.registry, &fx.repo_str(), "add a", false, &fx.workspace)
         .expect("commit");
     assert_eq!(commit.summary, "add a");
     assert_eq!(commit.commit_sha.len(), 40);
@@ -174,11 +174,36 @@ fn commit_with_empty_message_is_rejected() {
     fx.write_file("a.txt", "alpha\n");
     fx.run_git(&["add", "a.txt"]);
 
-    match operations::commit(&fx.registry, &fx.repo_str(), "   ", &fx.workspace) {
+    match operations::commit(&fx.registry, &fx.repo_str(), "   ", false, &fx.workspace) {
         Err(GitError::EmptyCommitMessage) => {}
         Err(other) => panic!("expected EmptyCommitMessage, got {other}"),
         Ok(_) => panic!("expected error for empty message"),
     }
+}
+
+#[test]
+fn amend_preserves_or_replaces_the_message_without_adding_a_commit() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    fx.write_file("a.txt", "original\n");
+    fx.run_git(&["add", "a.txt"]);
+    fx.run_git(&["commit", "-q", "-m", "original message"]);
+
+    fx.write_file("a.txt", "updated\n");
+    fx.run_git(&["add", "a.txt"]);
+    let kept = operations::commit(&fx.registry, &fx.repo_str(), "", true, &fx.workspace).unwrap();
+    assert_eq!(kept.summary, "original message");
+
+    let renamed =
+        operations::commit(&fx.registry, &fx.repo_str(), "new subject", true, &fx.workspace)
+            .unwrap();
+    assert_eq!(renamed.summary, "new subject");
+
+    let entries = operations::log(&fx.registry, &fx.repo_str(), 10, None, &fx.workspace).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].subject, "new subject");
 }
 
 #[test]
@@ -425,6 +450,51 @@ fn commit_files_reports_added_and_modified() {
     assert_eq!(files[0].path, "a.txt");
     assert_eq!(files[0].status, "M");
     assert_eq!(files[0].status_label, "Modified");
+}
+
+#[test]
+fn commit_files_lists_root_and_merge_commits_against_first_parent() {
+    if skip_if_no_git() {
+        return;
+    }
+    let fx = GitRepoFixture::new();
+    fx.write_file("seed.txt", "seed\n");
+    fx.run_git(&["add", "seed.txt"]);
+    fx.run_git(&["commit", "-q", "-m", "root"]);
+
+    let root_sha = operations::log(&fx.registry, &fx.repo_str(), 10, None, &fx.workspace).unwrap()
+        [0]
+    .sha
+    .clone();
+    let root_files =
+        operations::commit_files(&fx.registry, &fx.repo_str(), &root_sha, &fx.workspace).unwrap();
+    assert_eq!(root_files.len(), 1);
+    assert_eq!(root_files[0].path, "seed.txt");
+    assert_eq!(root_files[0].status, "A");
+    assert_eq!(root_files[0].status_label, "Added");
+
+    let main_branch = operations::status(&fx.registry, &fx.repo_str(), &fx.workspace)
+        .unwrap()
+        .branch;
+    fx.run_git(&["checkout", "-q", "-b", "side"]);
+    fx.write_file("side.txt", "side\n");
+    fx.run_git(&["add", "side.txt"]);
+    fx.run_git(&["commit", "-q", "-m", "side"]);
+
+    fx.run_git(&["checkout", "-q", &main_branch]);
+    fx.write_file("main.txt", "main\n");
+    fx.run_git(&["add", "main.txt"]);
+    fx.run_git(&["commit", "-q", "-m", "main"]);
+    fx.run_git(&["merge", "-q", "--no-ff", "--no-edit", "side"]);
+
+    let merge_sha = operations::log(&fx.registry, &fx.repo_str(), 10, None, &fx.workspace).unwrap()
+        [0]
+    .sha
+    .clone();
+    let merge_files =
+        operations::commit_files(&fx.registry, &fx.repo_str(), &merge_sha, &fx.workspace).unwrap();
+    let paths: Vec<&str> = merge_files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, vec!["side.txt"]);
 }
 
 #[test]

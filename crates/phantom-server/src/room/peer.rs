@@ -30,8 +30,10 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use subtle::ConstantTimeEq;
+use tokio::sync::{mpsc, oneshot, watch};
 
+use super::peer_link::{build_peer_tls_connector, PeerLinkConfig};
 use super::{deliver_to, Participant, Ref, RoomMsg, Rooms};
 use crate::AppState;
 
@@ -176,26 +178,34 @@ pub async fn hub_ws(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Response {
-    let Some(peer) = headers
+    if phantom_room::requested(&ws) {
+        return match &state.room_v2 {
+            Some(service) => service.upgrade(ws, true),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
+    let Some(verified) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
-        .and_then(|t| state.config.room.peer_for_token(t.trim()))
-        .map(str::to_string)
+        .and_then(|t| state.credentials.verify_peer(t.trim()))
     else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     if state.rooms.is_peer() {
-        // A server that is itself a peer has no log to be the source of truth.
-        log::warn!("refusing peer {peer:?}: this server is a peer, not a hub");
+        log::warn!(
+            "refusing peer {:?}: this server is a peer, not a hub",
+            verified.peer_name
+        );
         return StatusCode::CONFLICT.into_response();
     }
-    ws.on_upgrade(move |socket| serve_peer(socket, state, peer))
+    ws.on_upgrade(move |socket| serve_peer(socket, state, verified.peer_name, verified.token_hash))
 }
 
-async fn serve_peer(socket: WebSocket, state: Arc<AppState>, peer: String) {
+async fn serve_peer(socket: WebSocket, state: Arc<AppState>, peer: String, auth_id: String) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
+    let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
 
     let writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval(PING_EVERY);
@@ -215,14 +225,25 @@ async fn serve_peer(socket: WebSocket, state: Arc<AppState>, peer: String) {
     });
 
     log::info!("peer {peer:?} joined the room");
-    state.rooms.attach_peer(&peer, tx.clone(), Vec::new());
+    state
+        .rooms
+        .attach_peer(&peer, tx.clone(), Some(auth_id.clone()), shutdown_tx.clone(), Vec::new());
     let mut budget = Budget::new(PEER_POST_BUDGET);
 
     loop {
-        let text = match tokio::time::timeout(LINK_IDLE, stream.next()).await {
+        let next = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                if changed.is_ok() && *shutdown_rx.borrow() {
+                    log::info!("peer {peer:?} revoked or hub switched mode; closing link");
+                    break;
+                }
+                continue;
+            }
+            frame = tokio::time::timeout(LINK_IDLE, stream.next()) => frame,
+        };
+        let text = match next {
             Ok(Some(Ok(Message::Text(text)))) => text,
             Ok(Some(Ok(Message::Close(_)) | Err(_)) | None) => break,
-            // A pong answering our ping: arriving at all was its job.
             Ok(Some(Ok(_))) => continue,
             Err(_) => {
                 log::warn!("peer {peer:?} went silent; dropping its link");
@@ -235,7 +256,13 @@ async fn serve_peer(socket: WebSocket, state: Arc<AppState>, peer: String) {
         };
         match frame {
             Frame::Hello { agents, since, epoch, .. } => {
-                state.rooms.attach_peer(&peer, tx.clone(), agents);
+                state.rooms.attach_peer(
+                    &peer,
+                    tx.clone(),
+                    Some(auth_id.clone()),
+                    shutdown_tx.clone(),
+                    agents,
+                );
                 let ours = state.rooms.epoch();
                 let (since, reset) = replay_plan(&ours, epoch.as_deref(), since);
                 let room = state.rooms.name.clone();
@@ -245,7 +272,13 @@ async fn serve_peer(socket: WebSocket, state: Arc<AppState>, peer: String) {
                 }
             }
             Frame::Roster { agents } => {
-                state.rooms.attach_peer(&peer, tx.clone(), agents);
+                state.rooms.attach_peer(
+                    &peer,
+                    tx.clone(),
+                    Some(auth_id.clone()),
+                    shutdown_tx.clone(),
+                    agents,
+                );
             }
             Frame::Post { agent, text, refs, notice } => {
                 if !budget.allow() {
@@ -329,7 +362,12 @@ fn replay_plan(ours: &str, theirs: Option<&str>, since: Option<u64>) -> (Option<
 pub fn fanout(state: &Arc<AppState>, msg: &RoomMsg) {
     // A mention of a machine that isn't connected goes nowhere. Say so now,
     // rather than leave whoever asked waiting on an answer that can't come.
-    for peer in state.rooms.absent_peers(msg) {
+    let absent = state.rooms.absent_peers(msg);
+    let registered = if absent.is_empty() { Vec::new() } else { state.online_room_agents() };
+    for peer in absent {
+        if msg.mentions.iter().filter(|who| who.peer == peer).all(|who| registered.contains(who)) {
+            continue;
+        }
         state.rooms.notice(format!("{peer} is not in the room, so nobody there was told"));
     }
     deliver(state, msg);
@@ -348,7 +386,7 @@ pub async fn run_directory(state: Arc<AppState>) {
             _ = state.rooms.directory_changed.notified() => true,
             _ = tokio::time::sleep(ROSTER_EVERY) => false,
         };
-        if !state.rooms.has_peers() {
+        if state.rooms.is_peer() || !state.rooms.has_peers() {
             sent.clear();
             continue;
         }
@@ -364,70 +402,95 @@ pub async fn run_directory(state: Arc<AppState>) {
 
 // --------------------------------------------------------------- peer side
 
-/// Dials the hub and keeps the link up for the life of the process.
-///
-/// Backoff is exponential and capped: an AR headset waking on a flaky mesh must
-/// reconnect quickly, and a hub that is down for an hour must not be hammered.
-pub async fn run_link(state: Arc<AppState>) {
-    let Some(hub) = state.config.room.hub.clone() else { return };
+/// Dials the hub and keeps the link up until `cancel_rx` fires.
+pub async fn run_link_loop(
+    state: Arc<AppState>,
+    cfg: PeerLinkConfig,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
     let mut backoff = BACKOFF_MIN;
 
     loop {
-        match connect_once(&state, &hub).await {
-            Ok(()) => {
-                log::warn!("peer link to {} closed; reconnecting", hub.url);
+        if *cancel_rx.borrow() {
+            break;
+        }
+        match connect_once(&state, &cfg, &mut cancel_rx).await {
+            Ok(true) => break,
+            Ok(false) => {
+                log::warn!("peer link to {} closed; reconnecting", cfg.hub_ws_url);
+                state
+                    .peer_link
+                    .set_connected(false, Some("Disconnected; reconnecting...".into()));
                 backoff = BACKOFF_MIN;
             }
             Err(e) => {
-                log::warn!("peer link to {}: {e}", hub.url);
+                log::warn!("peer link to {}: {e}", cfg.hub_ws_url);
+                state.peer_link.set_connected(false, Some(e));
                 backoff = (backoff * 2).min(BACKOFF_MAX);
             }
         }
         state.rooms.clear_upstream();
-        // Stale the moment the link drops: nobody listed can be reached.
         state.rooms.set_directory(Vec::new());
-        tokio::time::sleep(backoff).await;
+        tokio::select! {
+            _ = cancel_rx.changed() => {
+                if *cancel_rx.borrow() {
+                    break;
+                }
+            }
+            _ = tokio::time::sleep(backoff) => {}
+        }
     }
+    state.rooms.clear_upstream();
+    state.rooms.set_directory(Vec::new());
+    state.peer_link.set_connected(false, None);
 }
 
-async fn connect_once(state: &Arc<AppState>, hub: &crate::config::Hub) -> Result<(), String> {
+async fn connect_once(
+    state: &Arc<AppState>,
+    cfg: &PeerLinkConfig,
+    cancel_rx: &mut watch::Receiver<bool>,
+) -> Result<bool, String> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Message as TMessage;
 
-    let mut request = hub
-        .url
+    let mut request = cfg
+        .hub_ws_url
         .as_str()
         .into_client_request()
         .map_err(|e| format!("bad hub url: {e}"))?;
     request.headers_mut().insert(
         header::AUTHORIZATION,
-        format!("Bearer {}", hub.token)
+        format!("Bearer {}", cfg.peer_token)
             .parse()
-            .map_err(|_| "hub token is not a valid header value".to_string())?,
+            .map_err(|_| "peer token is not a valid header value".to_string())?,
     );
 
+    let ca_path = cfg.ca_path.as_deref().or(state.config.room.ca.as_deref());
     let dial = tokio_tungstenite::connect_async_tls_with_config(
         request,
         None,
         false,
-        tls(hub, state.config.room.ca.as_deref())?,
+        build_peer_tls_connector(ca_path)?,
     );
-    // Bounded: a hub whose kernel accepts the connection but whose process
-    // never answers the upgrade would otherwise hold this dial, and with it
-    // every reconnect, forever.
-    let (socket, _) = tokio::time::timeout(LINK_IDLE, dial)
-        .await
+    let connect_res = tokio::select! {
+        changed = cancel_rx.changed() => {
+            if changed.is_ok() && *cancel_rx.borrow() {
+                return Ok(true);
+            }
+            return Ok(false);
+        }
+        res = tokio::time::timeout(LINK_IDLE, dial) => res,
+    };
+    let (socket, _) = connect_res
         .map_err(|_| "connect timed out".to_string())?
         .map_err(|e| format!("connect failed: {e}"))?;
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
 
-    log::info!("joined the room at {}", hub.url);
-    // No roster yet: finding out which agents run means asking rmux, and a
-    // slow or wedged daemon must not hold up joining. The task below announces
-    // it moments later — mentions route by name meanwhile, not by roster.
+    log::info!("joined the room at {}", cfg.hub_ws_url);
+    state.peer_link.set_connected(true, None);
     let _ = tx.send(Frame::Hello {
-        peer: state.rooms.local_peer.clone(),
+        peer: state.rooms.local_peer(),
         agents: Vec::new(),
         since: state.rooms.last_seq(),
         epoch: Some(state.rooms.epoch()),
@@ -443,8 +506,6 @@ async fn connect_once(state: &Arc<AppState>, hub: &crate::config::Hub) -> Result
         }
     });
 
-    // Agents start and stop after the hello; without this the hub would offer
-    // them for mentions as they were at connect time, forever.
     let roster = tokio::spawn({
         let (state, tx) = (state.clone(), tx.clone());
         async move {
@@ -462,15 +523,23 @@ async fn connect_once(state: &Arc<AppState>, hub: &crate::config::Hub) -> Result
         }
     });
 
+    let mut cancelled = false;
     loop {
-        let msg = match tokio::time::timeout(LINK_IDLE, stream.next()).await {
+        let next = tokio::select! {
+            changed = cancel_rx.changed() => {
+                if changed.is_ok() && *cancel_rx.borrow() {
+                    cancelled = true;
+                    break;
+                }
+                continue;
+            }
+            item = tokio::time::timeout(LINK_IDLE, stream.next()) => item,
+        };
+        let msg = match next {
             Ok(Some(Ok(msg))) => msg,
             Ok(_) => break,
-            // The hub pings every PING_EVERY; this long without even that is a
-            // half-open socket, and only a fresh connection can tell whether
-            // the hub is really there.
             Err(_) => {
-                log::warn!("the hub at {} went silent", hub.url);
+                log::warn!("the hub at {} went silent", cfg.hub_ws_url);
                 break;
             }
         };
@@ -482,14 +551,11 @@ async fn connect_once(state: &Arc<AppState>, hub: &crate::config::Hub) -> Result
         match frame {
             Frame::Welcome { room, epoch, .. } => {
                 state.rooms.adopt_hub_room(room);
-                // Before the replay that follows, which is of the hub's log.
                 if let Some(epoch) = epoch.filter(|e| *e != state.rooms.epoch()) {
                     state.rooms.restart_mirror(&epoch);
                 }
             }
             Frame::Deliver { msg, replay } => {
-                // Mirrored and queued here, in the order the hub sent them —
-                // done in a spawned task, a later message could overtake it.
                 state.rooms.ingest(msg.clone());
                 if replay {
                     continue;
@@ -499,7 +565,6 @@ async fn connect_once(state: &Arc<AppState>, hub: &crate::config::Hub) -> Result
             Frame::RefRequest { req, r } => {
                 let _ = tx.send(reply(req, resolve_ref_locally(state, &r)));
             }
-
             Frame::PeekRequest { req, agent, .. } => {
                 let (state, tx) = (state.clone(), tx.clone());
                 tokio::spawn(async move {
@@ -514,56 +579,7 @@ async fn connect_once(state: &Arc<AppState>, hub: &crate::config::Hub) -> Result
 
     roster.abort();
     writer.abort();
-    Ok(())
-}
-
-/// Trusts the hub's own certificate on top of the system roots.
-///
-/// `None` keeps the default connector, which is right for a hub whose
-/// certificate chains to a public root. It is not right for the setup this
-/// project recommends — `scripts/gen-phantom-cert.sh` issues a self-signed cert,
-/// and dialing it fails with `UnknownIssuer`, which is to say the cross-machine
-/// half of the room did not work at all against its own documented deployment.
-///
-/// Adding that one file as a trust anchor is narrower than skipping
-/// verification: the hub still has to present that certificate.
-fn tls(
-    hub: &crate::config::Hub,
-    mesh_ca: Option<&std::path::Path>,
-) -> Result<Option<tokio_tungstenite::Connector>, String> {
-    // `hub.ca` names one specific hub's issuer; `room.ca` is the mesh's, and is
-    // the right answer when every host's certificate comes from one root —
-    // then moving the hub changes nothing here.
-    let Some(ca) = hub.ca.as_deref().or(mesh_ca) else {
-        return Ok(None);
-    };
-    let mut roots = rustls::RootCertStore::empty();
-    // Public roots stay in place: a mesh may have one hub on a real cert and
-    // another self-signed, and the peer should reach both.
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = roots.add(cert);
-    }
-
-    let pem = std::fs::read(ca).map_err(|e| format!("reading {}: {e}", ca.display()))?;
-    let mut added = 0usize;
-    for cert in rustls_pemfile::certs(&mut pem.as_slice()) {
-        let cert = cert.map_err(|e| format!("parsing {}: {e}", ca.display()))?;
-        roots
-            .add(cert)
-            .map_err(|e| format!("trusting {}: {e}", ca.display()))?;
-        added += 1;
-    }
-    // Silently trusting nothing would look like a working config that always
-    // fails the handshake — the hardest kind of misconfiguration to find.
-    if added == 0 {
-        return Err(format!("{} holds no certificate", ca.display()));
-    }
-
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(Some(tokio_tungstenite::Connector::Rustls(Arc::new(config))))
+    Ok(cancelled)
 }
 
 /// Hands a message to the agents this machine owns. The same on a hub and on a
@@ -577,17 +593,39 @@ fn tls(
 fn deliver(state: &Arc<AppState>, msg: &RoomMsg) {
     let assistant = state.config.room.assistant.as_ref().map(|a| a.name.as_str());
     let mut asks_assistant = false;
+    let mut has_cli_target = false;
     for target in state.rooms.local_targets(msg) {
         if Some(target) == assistant {
             asks_assistant = true;
         } else {
+            has_cli_target = true;
             state.rooms.enqueue(state, target, msg.clone());
         }
+    }
+    if has_cli_target {
+        prefetch_remote_refs(state, msg);
     }
     if asks_assistant {
         // It reads attachments from wherever they live, so it gets the
         // message as sent, not the copy rewritten to this machine's cache.
         tokio::spawn(super::assistant::answer(state.clone(), msg.clone()));
+    }
+}
+
+fn prefetch_remote_refs(state: &Arc<AppState>, msg: &RoomMsg) {
+    let local_peer = state.rooms.local_peer();
+    for r in &msg.refs {
+        let Ref::Handoff { peer, .. } = r else { continue };
+        if peer == &local_peer {
+            continue;
+        }
+        let state = state.clone();
+        let r = r.clone();
+        tokio::spawn(async move {
+            if let Err(e) = cache_remote_ref(&state, &r, None).await {
+                log::debug!("prefetching {}: {e}", describe(&r));
+            }
+        });
     }
 }
 
@@ -604,10 +642,13 @@ async fn agent_worker(state: Arc<AppState>, agent: String, mut queue: mpsc::Unbo
 /// The message with its references pulled down onto this machine, so what the
 /// agent is told to read is a path that exists here.
 async fn localize(state: &Arc<AppState>, mut msg: RoomMsg) -> RoomMsg {
+    let min_mtime_ms = (msg.ts > 0).then_some(msg.ts);
     let refs = std::mem::take(&mut msg.refs);
     for r in refs {
-        match cache_remote_ref(state, &r).await {
-            Ok(path) => msg.refs.push(Ref::Handoff { peer: state.rooms.local_peer.clone(), file: path }),
+        match cache_remote_ref(state, &r, min_mtime_ms).await {
+            Ok(path) => msg
+                .refs
+                .push(Ref::Handoff { peer: state.rooms.local_peer(), file: path }),
             Err(e) => {
                 log::warn!("fetching {}: {e}", describe(&r));
                 msg.refs.push(r);
@@ -617,35 +658,115 @@ async fn localize(state: &Arc<AppState>, mut msg: RoomMsg) -> RoomMsg {
     msg
 }
 
-/// Fetches a reference owned by another machine and writes it under
-/// `.phantom/room-cache/<peer>/`, returning the path to hand the agent.
-async fn cache_remote_ref(state: &Arc<AppState>, r: &Ref) -> Result<String, String> {
-    let Ref::Handoff { peer, file } = r else {
-        // Blobs are bytes, and the room's frames are text. Cross-machine blob
-        // fetching needs its own transfer path; until then the agent gets the
-        // reference described rather than a broken local path.
-        return Err("only handoff references cross machines today".into());
-    };
-    if peer == &state.rooms.local_peer {
-        return Ok(file.clone());
-    }
-    // Checked here as well as on posting: whoever relays the message — a hub
-    // this machine merely trusts to sequence — must not be able to name a
+fn remote_ref_cache_path(
+    root: &std::path::Path,
+    peer: &str,
+    file: &str,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    // Checked here as well as on posting: whoever relays the message - a hub
+    // this machine merely trusts to sequence - must not be able to name a
     // directory like `../../.config` and have its content written there.
     if !super::is_plain_name(peer) {
         return Err(format!("bad peer name {peer:?}"));
     }
-    let content = state.rooms.request_ref(r.clone()).await?;
-    let root = workspace_root(state)?;
     let dir = root.join(".phantom/room-cache").join(peer);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     // `file` came off the network, so it is only ever a leaf name here.
     let leaf = std::path::Path::new(file)
         .file_name()
+        .filter(|name| *name != "." && *name != "..")
         .ok_or_else(|| format!("bad reference name {file:?}"))?;
     let path = dir.join(leaf);
-    std::fs::write(&path, content).map_err(|e| format!("write {}: {e}", path.display()))?;
+    Ok((dir, path))
+}
+
+fn write_cached_ref_atomic(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    content: &str,
+) -> Result<(), String> {
+    use std::sync::atomic::AtomicU64;
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let leaf = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("ref");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".tmp-{leaf}-{}-{seq}", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, content) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write {}: {e}", tmp.display()));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename {} -> {}: {e}", tmp.display(), path.display()));
+    }
+    Ok(())
+}
+
+fn cached_ref_is_fresh(path: &std::path::Path, min_mtime_ms: Option<i64>) -> bool {
+    let Some(min_ms) = min_mtime_ms else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|d| d.as_millis() as i64 >= min_ms)
+}
+
+async fn cache_remote_ref_with_fetch<F, Fut>(
+    root: &std::path::Path,
+    local_peer: &str,
+    r: &Ref,
+    min_mtime_ms: Option<i64>,
+    fetch: F,
+) -> Result<String, String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let Ref::Handoff { peer, file } = r else {
+        return Err("only handoff references cross machines today".into());
+    };
+    if peer == local_peer {
+        return Ok(file.clone());
+    }
+    let (dir, path) = remote_ref_cache_path(root, peer, file)?;
+    if cached_ref_is_fresh(&path, min_mtime_ms) {
+        return Ok(phantom_core::path::to_canon(&path));
+    }
+    let content = fetch().await?;
+    write_cached_ref_atomic(&dir, &path, &content)?;
     Ok(phantom_core::path::to_canon(&path))
+}
+
+/// Fetches a reference owned by another machine and writes it atomically under
+/// `.phantom/room-cache/<peer>/`, reusing a prefetched copy when fresh for the
+/// message timestamp (`min_mtime_ms`) and always refreshing on prefetch (`None`).
+async fn cache_remote_ref(
+    state: &Arc<AppState>,
+    r: &Ref,
+    min_mtime_ms: Option<i64>,
+) -> Result<String, String> {
+    let Ref::Handoff { peer, file } = r else {
+        return Err("only handoff references cross machines today".into());
+    };
+    let local_peer = state.rooms.local_peer();
+    if peer == &local_peer {
+        return Ok(file.clone());
+    }
+    let root = workspace_root(state)?;
+    cache_remote_ref_with_fetch(&root, &local_peer, r, min_mtime_ms, || {
+        state.rooms.request_ref(r.clone())
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ shared
@@ -666,7 +787,7 @@ pub(super) async fn peek(
     agent: &str,
     trusted: bool,
 ) -> Result<String, String> {
-    if peer == state.rooms.local_peer {
+    if peer == state.rooms.local_peer() {
         return peek_local(state, agent, trusted).await;
     }
     state.rooms.request_peek(peer, agent).await
@@ -676,7 +797,7 @@ async fn peek_local(state: &Arc<AppState>, agent: &str, trusted: bool) -> Result
     if !trusted && !state.config.room.peek {
         return Err(format!(
             "{} does not show its agents' screens (room.peek is off)",
-            state.rooms.local_peer
+            state.rooms.local_peer()
         ));
     }
     let mut screen = state.room_rmux.peek(agent).await?;
@@ -690,10 +811,9 @@ async fn peek_local(state: &Arc<AppState>, agent: &str, trusted: bool) -> Result
 
 /// Serves a reference, from this machine or by asking the machine that owns it.
 pub(super) async fn resolve_ref(state: &Arc<AppState>, r: Ref) -> Result<String, String> {
+    let local_peer = state.rooms.local_peer();
     match &r {
-        Ref::Handoff { peer, .. } | Ref::Blob { peer, .. }
-            if peer != &state.rooms.local_peer =>
-        {
+        Ref::Handoff { peer, .. } | Ref::Blob { peer, .. } if peer != &local_peer => {
             state.rooms.request_ref(r).await
         }
         _ => resolve_ref_locally(state, &r),
@@ -701,22 +821,16 @@ pub(super) async fn resolve_ref(state: &Arc<AppState>, r: Ref) -> Result<String,
 }
 
 /// Reads a reference this machine owns.
-///
-/// The only readable surface is the workspace's handoff directory, through the
-/// same traversal guard the orchestrator's `read_handoff` tool uses. There is no
-/// arbitrary-path variant, so joining a room never grants a remote file read.
-///
-/// The owning peer is checked rather than ignored: answering someone else's
-/// reference with this machine's same-named file would be worse than an error.
 fn resolve_ref_locally(state: &Arc<AppState>, r: &Ref) -> Result<String, String> {
     let Ref::Handoff { peer, file } = r else {
         return Err("only handoff references can be served".into());
     };
-    if peer != &state.rooms.local_peer {
-        return Err(format!("{peer} owns that file, not {}", state.rooms.local_peer));
+    let local_peer = state.rooms.local_peer();
+    if peer != &local_peer {
+        return Err(format!("{peer} owns that file, not {local_peer}"));
     }
     let root = workspace_root(state)?;
-    crate::session::read_handoff_file(&root, file)
+    crate::runtime::session::read_handoff_file(&root, file)
 }
 
 fn workspace_root(state: &Arc<AppState>) -> Result<std::path::PathBuf, String> {
@@ -755,10 +869,10 @@ pub(super) async fn local_roster(state: &Arc<AppState>) -> Vec<RemoteAgent> {
     let Some(root) = state.config.room.workspace.as_deref() else {
         return roster;
     };
-    let Ok(agents) = crate::agents::load(root) else {
+    let Ok(agents) = crate::agents::registry::load(root) else {
         return roster;
     };
-    // `agents::load` leaves `running` false for the caller to fill in; skip
+    // `registry::load` leaves `running` false for the caller to fill in; skip
     // that and every remote agent reads as stopped.
     let live: std::collections::HashSet<String> = state
         .room_rmux
@@ -808,13 +922,72 @@ impl Rooms {
         &self,
         name: &str,
         tx: mpsc::UnboundedSender<Frame>,
+        auth_id: Option<String>,
+        shutdown: watch::Sender<bool>,
         agents: Vec<RemoteAgent>,
     ) {
+        self.peers.lock().expect("peers poisoned").insert(
+            name.to_string(),
+            super::PeerLink {
+                tx,
+                agents,
+                auth_id,
+                shutdown,
+            },
+        );
+        self.directory_changed.notify_one();
+    }
+
+    pub fn disconnect_peer_by_auth_id(&self, auth_id: &str) -> usize {
+        let mut senders = Vec::new();
+        {
+            let mut peers = self.peers.lock().expect("peers poisoned");
+            let names: Vec<String> = peers
+                .iter()
+                .filter(|(_, link)| {
+                    link.auth_id
+                        .as_deref()
+                        .is_some_and(|h| bool::from(h.as_bytes().ct_eq(auth_id.as_bytes())))
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in names {
+                if let Some(link) = peers.remove(&name) {
+                    senders.push(link.shutdown);
+                }
+            }
+        }
+        let count = senders.len();
+        if count > 0 {
+            self.directory_changed.notify_one();
+        }
+        for tx in senders {
+            let _ = tx.send(true);
+        }
+        count
+    }
+
+    pub(super) fn disconnect_all_peers(&self) {
+        let links: Vec<_> = {
+            let mut peers = self.peers.lock().expect("peers poisoned");
+            peers.drain().map(|(_, link)| link.shutdown).collect()
+        };
+        for tx in links {
+            let _ = tx.send(true);
+        }
+    }
+
+    /// Returns live peer names -> number of running agents on each peer.
+    pub fn peer_status_map(&self) -> std::collections::HashMap<String, usize> {
         self.peers
             .lock()
             .expect("peers poisoned")
-            .insert(name.to_string(), super::PeerLink { tx, agents });
-        self.directory_changed.notify_one();
+            .iter()
+            .map(|(name, link)| {
+                let running = link.agents.iter().filter(|a| a.running).count();
+                (name.clone(), running)
+            })
+            .collect()
     }
 
     /// Forgets a peer's link, but only if it is still the one `tx` feeds. A
@@ -854,9 +1027,10 @@ impl Rooms {
     /// stable order so an unchanged room compares equal from one check to
     /// the next.
     pub(super) fn directory(&self, local: Vec<RemoteAgent>) -> Vec<Member> {
+        let local_peer = self.local_peer();
         let mut members: Vec<Member> = local
             .into_iter()
-            .map(|agent| Member { peer: self.local_peer.clone(), agent })
+            .map(|agent| Member { peer: local_peer.clone(), agent })
             .collect();
         members.extend(
             self.remote_agents().into_iter().map(|(peer, agent)| Member { peer, agent }),
@@ -874,9 +1048,10 @@ impl Rooms {
     /// Hub only: a peer knows nothing of who else is connected.
     pub(super) fn absent_peers(&self, msg: &RoomMsg) -> Vec<String> {
         let peers = self.peers.lock().expect("peers poisoned");
+        let local_peer = self.local_peer();
         let mut absent: Vec<String> = Vec::new();
         for who in &msg.mentions {
-            let gone = who.peer != self.local_peer && !peers.contains_key(&who.peer);
+            let gone = who.peer != local_peer && !peers.contains_key(&who.peer);
             if gone && !absent.contains(&who.peer) {
                 absent.push(who.peer.clone());
             }
@@ -984,9 +1159,12 @@ mod tests {
     fn a_joined_peers_agents_show_up_in_the_roster() {
         let rooms = Rooms::new(&room_config("roster-test", "alpha"));
         let (tx, _rx) = mpsc::unbounded_channel();
+        let (sd, _sd_rx) = watch::channel(false);
         rooms.attach_peer(
             "b",
             tx.clone(),
+            Some("hash-b".into()),
+            sd,
             vec![RemoteAgent {
                 name: "agy".into(),
                 role: "frontend".into(),
@@ -999,8 +1177,6 @@ mod tests {
         assert_eq!(remote[0].0, "b");
         assert_eq!(remote[0].1.name, "agy");
 
-        // Leaving must take its agents with it, or the UI keeps offering a
-        // mention that can no longer be delivered.
         rooms.detach_peer("b", &tx);
         assert!(rooms.remote_agents().is_empty());
     }
@@ -1013,9 +1189,10 @@ mod tests {
         };
         let (old, _old_rx) = mpsc::unbounded_channel();
         let (new, _new_rx) = mpsc::unbounded_channel();
-        rooms.attach_peer("b", old.clone(), agy());
-        // The peer reconnected while the hub still held its half-open socket.
-        rooms.attach_peer("b", new.clone(), agy());
+        let (sd1, _sd1_rx) = watch::channel(false);
+        let (sd2, _sd2_rx) = watch::channel(false);
+        rooms.attach_peer("b", old.clone(), None, sd1, agy());
+        rooms.attach_peer("b", new.clone(), None, sd2, agy());
 
         rooms.detach_peer("b", &old);
         assert_eq!(rooms.remote_agents().len(), 1, "the live link must survive");
@@ -1024,19 +1201,24 @@ mod tests {
     }
 
     #[test]
+    fn revoking_peer_auth_id_disconnects_active_peer_immediately() {
+        let rooms = Rooms::new(&room_config("revoke-peer-test", "alpha"));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let (sd, sd_rx) = watch::channel(false);
+        rooms.attach_peer("b", tx, Some("tok-hash-1".into()), sd, vec![agent("agy")]);
+        assert_eq!(rooms.peer_status_map().get("b"), Some(&1));
+
+        assert_eq!(rooms.disconnect_peer_by_auth_id("tok-hash-1"), 1);
+        assert!(*sd_rx.borrow());
+        assert!(rooms.remote_agents().is_empty());
+    }
+
+    #[test]
     fn a_peer_forwards_its_posts_instead_of_sequencing_them() {
-        let rooms = Rooms::new(&crate::config::Room {
-            hub: Some(crate::config::Hub {
-                url: "wss://hub.invalid/room/ws".into(),
-                token: "t".into(),
-                ca: None,
-            }),
-            ..room_config("upstream-test", "b")
-        });
+        let rooms = Rooms::new(&room_config("upstream-test", "b"));
+        rooms.enter_peer_mode("b");
         let (tx, mut rx) = mpsc::unbounded_channel();
         rooms.set_upstream(tx);
-        // `None` is the contract: the hub owns `seq`, so inventing one here
-        // would put a message in the log that no other machine agrees with.
         assert!(matches!(
             rooms.post(Participant::human("b"), "hi".into(), vec![]),
             Ok(None)
@@ -1050,14 +1232,8 @@ mod tests {
 
     #[test]
     fn a_peer_can_offer_every_machines_agents_but_its_own() {
-        let rooms = Rooms::new(&crate::config::Room {
-            hub: Some(crate::config::Hub {
-                url: "wss://hub.invalid/room/ws".into(),
-                token: "t".into(),
-                ca: None,
-            }),
-            ..room_config("directory-peer-test", "b")
-        });
+        let rooms = Rooms::new(&room_config("directory-peer-test", "b"));
+        rooms.enter_peer_mode("b");
         rooms.set_directory(vec![
             Member { peer: "alpha".into(), agent: agent("claude") },
             Member { peer: "b".into(), agent: agent("agy") },
@@ -1065,7 +1241,6 @@ mod tests {
         ]);
         let ids: Vec<String> =
             rooms.remote_agents().into_iter().map(|(p, a)| format!("{p}/{}", a.name)).collect();
-        // `b/agy` is this machine's own, listed from its own roster instead.
         assert_eq!(ids, vec!["alpha/claude", "c/codex"]);
     }
 
@@ -1074,8 +1249,10 @@ mod tests {
         let rooms = Rooms::new(&room_config("directory-hub-test", "alpha"));
         let (b, _b_rx) = mpsc::unbounded_channel();
         let (c, _c_rx) = mpsc::unbounded_channel();
-        rooms.attach_peer("c", c, vec![agent("x")]);
-        rooms.attach_peer("b", b, vec![agent("agy"), agent("aaa")]);
+        let (sd1, _sd1_rx) = watch::channel(false);
+        let (sd2, _sd2_rx) = watch::channel(false);
+        rooms.attach_peer("c", c, None, sd1, vec![agent("x")]);
+        rooms.attach_peer("b", b, None, sd2, vec![agent("agy"), agent("aaa")]);
         let ids = |members: Vec<Member>| -> Vec<String> {
             members.into_iter().map(|m| format!("{}/{}", m.peer, m.agent.name)).collect()
         };
@@ -1133,5 +1310,68 @@ mod tests {
         // `refs` or `agent` must not drop the whole link.
         let back: Frame = serde_json::from_str(r#"{"t":"post","text":"hi"}"#).unwrap();
         assert!(matches!(back, Frame::Post { agent: None, refs, .. } if refs.is_empty()));
+    }
+
+    #[test]
+    fn remote_ref_cache_path_rejects_traversal_and_keeps_leaf() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(remote_ref_cache_path(dir.path(), "../etc", "a.patch").is_err());
+        assert!(remote_ref_cache_path(dir.path(), "node10", "").is_err());
+        let (cache_dir, cache_path) =
+            remote_ref_cache_path(dir.path(), "node10", "sub/dir/patch-1.txt").unwrap();
+        assert_eq!(cache_dir, dir.path().join(".phantom/room-cache/node10"));
+        assert_eq!(cache_path, cache_dir.join("patch-1.txt"));
+    }
+
+    #[tokio::test]
+    async fn cache_remote_ref_writes_atomically_and_reuses_existing_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let r = Ref::Handoff { peer: "node10".into(), file: "fix.patch".into() };
+        let fetches = AtomicUsize::new(0);
+
+        // Cache miss on prefetch (`None`): fetches once and writes atomically with no leftover temp files.
+        let before_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+            - 1_000;
+        let first = cache_remote_ref_with_fetch(dir.path(), "mbp32G", &r, None, || async {
+            fetches.fetch_add(1, Ordering::Relaxed);
+            Ok("diff --git a b".to_string())
+        })
+        .await
+        .unwrap();
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "diff --git a b");
+        let parent = std::path::Path::new(&first).parent().unwrap();
+        let entries: Vec<_> = std::fs::read_dir(parent)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["fix.patch".to_string()]);
+
+        // Fresh cache hit during localize: reuses cached file without re-fetching.
+        let second =
+            cache_remote_ref_with_fetch(dir.path(), "mbp32G", &r, Some(before_ms), || async {
+                fetches.fetch_add(1, Ordering::Relaxed);
+                Err("must not fetch on fresh cache hit".into())
+            })
+            .await
+            .unwrap();
+        assert_eq!(second, first);
+        assert_eq!(fetches.load(Ordering::Relaxed), 1);
+
+        // New message prefetch (`None`) refreshes overwritten remote file atomically.
+        let third = cache_remote_ref_with_fetch(dir.path(), "mbp32G", &r, None, || async {
+            fetches.fetch_add(1, Ordering::Relaxed);
+            Ok("diff --git a b v2".to_string())
+        })
+        .await
+        .unwrap();
+        assert_eq!(third, first);
+        assert_eq!(fetches.load(Ordering::Relaxed), 2);
+        assert_eq!(std::fs::read_to_string(&third).unwrap(), "diff --git a b v2");
     }
 }

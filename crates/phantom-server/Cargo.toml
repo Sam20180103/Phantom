@@ -6,7 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+phantom-room = { path = "../phantom-room" }
 phantom-core.workspace = true
+phantom-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
@@ -40,6 +42,9 @@ rustls-pemfile = "2"
 rustls-native-certs = "0.8"
 subtle = "2"
 getrandom = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
+ring = "0.17"
+base64 = "0.22"
 dirs.workspace = true
 # Not published to crates.io; pinned by revision so builds stay reproducible.
 rmux-sdk = { git = "https://github.com/helvesec/rmux", rev = "b9b6b86e87792ad28bcdb3815ff08cce22400bb1" }

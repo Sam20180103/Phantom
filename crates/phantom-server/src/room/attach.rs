@@ -17,7 +17,7 @@ use super::Ref;
 /// Attachments per message.
 const MAX_ATTACHMENTS: usize = 4;
 
-/// One attachment's size: what [`crate::session::read_handoff_file`] serves back.
+/// One attachment's size: what [`crate::runtime::session::read_handoff_file`] serves back.
 const MAX_ATTACHMENT: usize = 64 * 1024;
 
 /// Everything attached, in total, before the folder refuses more until someone
@@ -161,7 +161,7 @@ mod tests {
         // Same name twice: both kept.
         assert_ne!(files[0], files[1]);
         // And readable through the same guard every remote fetch uses.
-        assert_eq!(crate::session::read_handoff_file(root.path(), &files[1]).unwrap(), "again");
+        assert_eq!(crate::runtime::session::read_handoff_file(root.path(), &files[1]).unwrap(), "again");
     }
 
     #[test]

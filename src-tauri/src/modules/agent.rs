@@ -18,3 +18,18 @@ pub fn agent_enable_hooks(agent: String) -> Result<(), String> {
 pub fn agent_hooks_status(agent: String) -> bool {
     agent::agent_hooks_status(agent)
 }
+
+#[tauri::command]
+pub fn agent_detect_local() -> Vec<agent::LocalAgentInfo> {
+    agent::agent_detect_local()
+}
+
+#[tauri::command]
+pub fn agent_install_mcp_config(
+    tool: String,
+    mcp_url: String,
+    token: String,
+    server_name: Option<String>,
+) -> Result<agent::InstalledMcpConfig, String> {
+    agent::agent_install_mcp_config(tool, mcp_url, token, server_name)
+}

@@ -1,0 +1,10 @@
+[package]
+name = "phantom-ai"
+description = "Pure Rust AI runtime core for Phantom (providers, security guards, tool approval gates, and turn state machine)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

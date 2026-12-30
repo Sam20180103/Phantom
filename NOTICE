@@ -25,6 +25,6 @@ Bundled terminal components retain their upstream MIT notices:
 
 - xterm.js and its predecessors (adapted WebGL renderer):
   https://github.com/xtermjs/xterm.js
-  src/modules/terminal/ghostty/webgl/LICENSE.xterm-js
+  src/features/terminal/ghostty/webgl/LICENSE.xterm-js
 
 Other dependencies are distributed under their respective licenses.

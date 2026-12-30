@@ -6,16 +6,40 @@
 //! and nothing else — and a plain text log can be `tail -f`'d while debugging a
 //! cross-machine handoff, which is exactly when you want to see it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use super::RoomMsg;
+use serde::{Deserialize, Serialize};
+
+use super::{MsgKind, RoomMsg};
 
 /// How many recent messages stay in memory for `room_history`. A reconnecting
 /// client asks for everything after the last `seq` it saw; anything older than
 /// this window it simply doesn't get, which is the right trade for a chat log.
 const RING_CAP: usize = 500;
+
+/// Default page size when a client requests paginated history.
+pub const DEFAULT_HISTORY_LIMIT: usize = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PruneSpec {
+    KeepLast { keep: usize },
+    BeforeSeq { before_seq: u64 },
+    BySeqs { seqs: Vec<u64> },
+    NoticesOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PruneResult {
+    pub removed: usize,
+    pub remaining: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backup_file: Option<String>,
+    pub epoch: String,
+}
 
 /// Cap on the tail we read back at startup. A room log grows without bound, and
 /// reading all of it to recover the last 500 lines would be silly.
@@ -141,6 +165,150 @@ impl RoomLog {
             None => self.ring.iter().cloned().collect(),
         }
     }
+
+    /// Paginated history read from the in-memory ring. Returns `(messages, has_more)`.
+    /// - `since`: incremental catch-up after `seq` (oldest first).
+    /// - `before`: page backwards for messages strictly older than `before` (capped by `limit`).
+    /// - both `None`: tail window capped by `limit` (defaults to full ring for legacy callers).
+    pub fn query(
+        &self,
+        since: Option<u64>,
+        before: Option<u64>,
+        limit: Option<usize>,
+    ) -> (Vec<RoomMsg>, bool) {
+        if let Some(s) = since {
+            let msgs: Vec<RoomMsg> = self.ring.iter().filter(|m| m.seq > s).cloned().collect();
+            return (msgs, false);
+        }
+        if let Some(b) = before {
+            let older: Vec<RoomMsg> = self.ring.iter().filter(|m| m.seq < b).cloned().collect();
+            let cap = limit.unwrap_or(DEFAULT_HISTORY_LIMIT).clamp(1, RING_CAP);
+            if older.len() > cap {
+                let start = older.len() - cap;
+                return (older[start..].to_vec(), true);
+            }
+            return (older, false);
+        }
+        let cap = limit.unwrap_or(RING_CAP).clamp(1, RING_CAP);
+        if self.ring.len() > cap {
+            let start = self.ring.len() - cap;
+            let msgs: Vec<RoomMsg> = self.ring.iter().skip(start).cloned().collect();
+            return (msgs, true);
+        }
+        (self.ring.iter().cloned().collect(), false)
+    }
+
+    /// Selectively prunes chat messages from disk and memory after saving a
+    /// timestamped backup. Keeps `next_seq` monotonic when messages remain and
+    /// rotates `epoch` on full clear.
+    pub fn prune(&mut self, spec: PruneSpec) -> Result<PruneResult, String> {
+        let mut all = read_all_messages(&self.path);
+        if all.is_empty() && !self.ring.is_empty() {
+            all = self.ring.iter().cloned().collect();
+        }
+        let total = all.len();
+        let kept: Vec<RoomMsg> = match spec {
+            PruneSpec::KeepLast { keep } => {
+                if keep >= total {
+                    all
+                } else {
+                    all.split_off(total - keep)
+                }
+            }
+            PruneSpec::BeforeSeq { before_seq } => {
+                all.into_iter().filter(|m| m.seq >= before_seq).collect()
+            }
+            PruneSpec::BySeqs { seqs } => {
+                let drop_set: HashSet<u64> = seqs.into_iter().collect();
+                all.into_iter()
+                    .filter(|m| !drop_set.contains(&m.seq))
+                    .collect()
+            }
+            PruneSpec::NoticesOnly => all
+                .into_iter()
+                .filter(|m| m.kind != MsgKind::Notice)
+                .collect(),
+        };
+
+        let removed = total.saturating_sub(kept.len());
+        if removed == 0 {
+            return Ok(PruneResult {
+                removed: 0,
+                remaining: kept.len(),
+                backup_file: None,
+                epoch: self.epoch.clone(),
+            });
+        }
+
+        let backup_file = if self.path.exists() {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let backup = self.path.with_extension(format!("prune-{ts}.jsonl"));
+            std::fs::copy(&self.path, &backup)
+                .map_err(|e| format!("backup room log {}: {e}", backup.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600));
+            }
+            backup.file_name().map(|n| n.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
+        let tmp = self.path.with_extension(format!("tmp-{}", std::process::id()));
+        {
+            let mut file = std::fs::File::create(&tmp)
+                .map_err(|e| format!("create temp room log: {e}"))?;
+            for m in &kept {
+                let line = serde_json::to_string(m)
+                    .map_err(|e| format!("serialize room message: {e}"))?;
+                writeln!(file, "{line}").map_err(|e| format!("write temp room log: {e}"))?;
+            }
+            file.sync_all().map_err(|e| format!("sync temp room log: {e}"))?;
+        }
+        std::fs::rename(&tmp, &self.path)
+            .map_err(|e| format!("replace room log: {e}"))?;
+
+        let start = kept.len().saturating_sub(RING_CAP);
+        self.ring = kept[start..].iter().cloned().collect();
+        if kept.is_empty() {
+            self.next_seq = 0;
+            self.epoch = new_epoch();
+            self.epoch_saved = false;
+            write_epoch(&self.path, &self.epoch);
+            self.epoch_saved = true;
+        } else {
+            let max_seq = kept.iter().map(|m| m.seq).max().unwrap_or(0);
+            self.next_seq = self.next_seq.max(max_seq + 1);
+            self.save_epoch();
+        }
+
+        Ok(PruneResult {
+            removed,
+            remaining: kept.len(),
+            backup_file,
+            epoch: self.epoch.clone(),
+        })
+    }
+}
+
+fn read_all_messages(path: &Path) -> Vec<RoomMsg> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(msg) = serde_json::from_str::<RoomMsg>(line) {
+            out.push(msg);
+        }
+    }
+    out
 }
 
 fn epoch_path(log: &Path) -> PathBuf {
@@ -339,5 +507,60 @@ mod tests {
         assert_eq!(log.since(None).len(), RING_CAP);
         std::fs::remove_file(&path).ok();
         std::fs::remove_file(path.with_extension("epoch")).ok();
+    }
+
+    #[test]
+    fn query_paginates_tail_and_before_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("page.jsonl");
+        let mut log = RoomLog::open(path);
+        for i in 1..=150 {
+            log.append(msg(i, &format!("m{i}")));
+        }
+        let (tail, has_more) = log.query(None, None, Some(100));
+        assert_eq!(tail.len(), 100);
+        assert_eq!(tail.first().unwrap().seq, 51);
+        assert_eq!(tail.last().unwrap().seq, 150);
+        assert!(has_more);
+
+        let (older, has_more2) = log.query(None, Some(51), Some(100));
+        assert_eq!(older.len(), 50);
+        assert_eq!(older.first().unwrap().seq, 1);
+        assert_eq!(older.last().unwrap().seq, 50);
+        assert!(!has_more2);
+    }
+
+    #[test]
+    fn prune_selectively_clears_with_backup_and_rotates_epoch_on_full_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prune.jsonl");
+        let mut log = RoomLog::open(path.clone());
+        let initial_epoch = log.epoch().to_string();
+        for i in 1..=5 {
+            let mut m = msg(i, &format!("m{i}"));
+            if i == 2 {
+                m.kind = MsgKind::Notice;
+            }
+            log.append(m);
+        }
+
+        let r1 = log.prune(PruneSpec::NoticesOnly).unwrap();
+        assert_eq!(r1.removed, 1);
+        assert_eq!(r1.remaining, 4);
+        assert!(r1.backup_file.is_some());
+        assert_eq!(r1.epoch, initial_epoch);
+        assert_eq!(log.next_seq(), 6);
+
+        let r2 = log.prune(PruneSpec::BeforeSeq { before_seq: 4 }).unwrap();
+        assert_eq!(r2.removed, 2);
+        assert_eq!(r2.remaining, 2);
+        assert_eq!(log.since(None).iter().map(|m| m.seq).collect::<Vec<_>>(), vec![4, 5]);
+
+        let r3 = log.prune(PruneSpec::KeepLast { keep: 0 }).unwrap();
+        assert_eq!(r3.removed, 2);
+        assert_eq!(r3.remaining, 0);
+        assert_ne!(r3.epoch, initial_epoch);
+        assert!(log.since(None).is_empty());
+        assert_eq!(log.next_seq(), 0);
     }
 }

@@ -1,4 +1,4 @@
-import { useTheme } from "@/modules/theme";
+import { useTheme } from "@/shell/theme";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
 const Toaster = ({ ...props }: ToasterProps) => {
@@ -7,6 +7,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
   return (
     <Sonner
       theme={resolvedMode}
+      closeButton
       className="toaster group"
       style={
         {

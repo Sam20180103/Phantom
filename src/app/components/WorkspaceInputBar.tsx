@@ -1,10 +1,10 @@
 import { cn } from "@/lib/utils";
-import { AiInputBarConnect } from "@/modules/ai";
-import { Chip } from "@/modules/ai/components/Chip";
-import { ChipsRow } from "@/modules/ai/components/ChipsRow";
-import { useComposer } from "@/modules/ai/lib/composer";
-import { useBlockController } from "@/modules/terminal/lib/blockController";
-import { focusLeafInput } from "@/modules/terminal/lib/terminalSessionApi";
+import { AiInputBarConnect } from "@/features/ai";
+import { Chip } from "@/features/ai/components/Chip";
+import { ChipsRow } from "@/features/ai/components/ChipsRow";
+import { useComposer } from "@/features/ai/lib/composer";
+import { useBlockController } from "@/features/terminal/lib/blockController";
+import { focusLeafInput } from "@/features/terminal/lib/terminalSessionApi";
 import {
   AiContentGenerator02Icon,
   CommandLineIcon,
@@ -18,9 +18,9 @@ import { OsIcon } from "./OsIcon";
 import { useGitBranch } from "./useGitBranch";
 import { useSystemInfo } from "./useSystemInfo";
 
-const ShellInput = lazy(() => import("@/modules/terminal/block/ShellInput"));
+const ShellInput = lazy(() => import("@/features/terminal/block/ShellInput"));
 const AiComposerInput = lazy(() =>
-  import("@/modules/ai/components/AiComposerInput").then((m) => ({
+  import("@/features/ai/components/AiComposerInput").then((m) => ({
     default: m.AiComposerInput,
   })),
 );

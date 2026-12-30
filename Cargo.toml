@@ -1,6 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/phantom-core", "crates/phantom-server", "src-tauri"]
+members = [
+    "crates/phantom-protocol",
+    "crates/phantom-wasm",
+    "crates/phantom-ai",
+    "crates/phantom-room",
+    "crates/phantom-core",
+    "crates/phantom-server",
+    "src-tauri",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +16,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+phantom-protocol = { path = "crates/phantom-protocol" }
 phantom-core = { path = "crates/phantom-core" }
 
 serde = { version = "1", features = ["derive"] }

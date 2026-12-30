@@ -35,6 +35,8 @@ struct ConfigFile {
     web_root: Option<PathBuf>,
     /// Phantom-only: `local` (a PTY this process owns) or `rmux` (the daemon).
     pty_backend: Option<String>,
+    /// Phantom-only: loopback VNC target (`127.0.0.1:5900`) or `off` to disable.
+    vnc_target: Option<String>,
     /// Phantom-only: the shared agent room. Absent means the room still works
     /// for browsers, but nothing outside this process can post into it.
     room: Option<RoomFile>,
@@ -47,18 +49,6 @@ struct RoomFile {
     /// This server's name in the room. Other machines address its agents as
     /// `<peer>/<agent>`, so it has to be unique across the mesh.
     peer: Option<String>,
-    /// Bearer token per agent, for `POST /room/post`. One token per agent
-    /// rather than one shared one: an agent's identity in the room *is* its
-    /// token, so sharing would make everyone anonymous again.
-    agent_tokens: Option<std::collections::BTreeMap<String, String>>,
-    /// Hub side: token per peer server allowed to join, keyed by peer name.
-    peer_tokens: Option<std::collections::BTreeMap<String, String>>,
-    /// Token per remote client (a phone, a laptop, the desktop app), keyed by a
-    /// name for the device. Grants the room and nothing else.
-    client_tokens: Option<std::collections::BTreeMap<String, String>>,
-    /// Peer side: where to dial. Setting this makes the server a peer rather
-    /// than the hub — it forwards its posts upstream instead of owning a log.
-    hub: Option<HubFile>,
     /// Workspace root the room reads handoff files from and writes fetched
     /// remote ones into. Without a browser there is no `cwd` to infer it from.
     workspace: Option<PathBuf>,
@@ -71,7 +61,7 @@ struct RoomFile {
     /// machine's subscriptions.
     auto_start: Option<bool>,
     /// A built-in assistant anyone in the room can ask, answered by a model
-    /// rather than a CLI agent — for devices with no AI tools of their own.
+    /// rather than a CLI agent -- for devices with no AI tools of their own.
     assistant: Option<AssistantFile>,
     /// Let the room look at this machine's agents' screens, read-only. Off
     /// unless asked for: a terminal can show code, file contents, secrets.
@@ -80,6 +70,20 @@ struct RoomFile {
     /// one presents a certificate signed by it, so this is the single thing
     /// each machine has to trust.
     ca: Option<PathBuf>,
+    /// Consecutive agent-to-agent handoffs allowed without a person speaking
+    /// before mentions are paused. Defaults to 10; set 0 to disable.
+    agent_chain_limit: Option<u32>,
+    /// Embedded Room v2 configuration. In Hub mode, defaults to enabled: true.
+    v2: Option<RoomV2File>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone)]
+#[serde(rename_all = "kebab-case")]
+struct RoomV2File {
+    enabled: Option<bool>,
+    data_dir: Option<PathBuf>,
+    #[serde(default)]
+    credentials: Vec<phantom_room::Credential>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -92,17 +96,6 @@ struct AssistantFile {
     model: Option<String>,
     /// An OpenAI-compatible chat-completions URL; GLM's when omitted.
     endpoint: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Clone)]
-#[serde(rename_all = "kebab-case")]
-struct HubFile {
-    url: String,
-    token: String,
-    /// Certificate to trust when dialing the hub over `wss://`. Needed when the
-    /// hub serves the self-signed cert `gen-phantom-cert.sh` produces, which no
-    /// system root chains to.
-    ca: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,8 +126,8 @@ pub enum PtyBackend {
     Rmux,
 }
 
-/// The room's server-side settings. Tokens live here and only here — they are
-/// never handed to a browser, which authenticates with the session cookie.
+/// The room's server-side settings. All device, peer, and agent credentials
+/// live in SQLite `auth.db` and `peer.json` rather than static YAML token maps.
 #[derive(Debug, Clone)]
 pub struct Room {
     pub name: String,
@@ -142,17 +135,9 @@ pub struct Room {
     /// Where an agent on this host posts back to. Derived from the bind address
     /// rather than configured, so it cannot drift from where the server listens.
     pub post_url: String,
-    pub agent_tokens: std::collections::BTreeMap<String, String>,
-    pub peer_tokens: std::collections::BTreeMap<String, String>,
-    /// Room-only credentials. Deliberately separate from the login password,
-    /// which reaches a shell through `/ws`: a device that just wants the chat
-    /// must not be handed the key to the machine.
-    pub client_tokens: std::collections::BTreeMap<String, String>,
-    pub hub: Option<Hub>,
     pub workspace: Option<PathBuf>,
     /// Serve nothing but the room. The machine hosts agents for someone else's
-    /// room and has no use for the web UI — see [`Config::load`], which also
-    /// drops the password requirement and pins the listener to loopback.
+    /// room and has no use for the web UI.
     pub peer_only: bool,
     /// Start a mentioned agent that isn't running, rather than report that it
     /// isn't. Needs `workspace`, where the agents are declared.
@@ -160,12 +145,51 @@ pub struct Room {
     /// The room's built-in assistant, if this machine runs one.
     pub assistant: Option<Assistant>,
     /// Whether anyone in the room may see this machine's agents' screens.
-    /// Someone logged in to this machine's own web UI always may: they can
-    /// open the terminal itself.
     pub peek: bool,
-    /// The mesh's CA, trusted by everything this process dials: `say` posting
-    /// to this host, and the peer link when `hub.ca` does not override it.
+    /// The mesh's CA, trusted by everything this process dials.
     pub ca: Option<PathBuf>,
+    /// Consecutive agent-to-agent handoffs allowed without a person speaking
+    /// before mentions are paused. 0 disables the limit.
+    pub agent_chain_limit: u32,
+    /// Embedded Room v2 settings (Hub mode defaults to enabled: true).
+    pub v2: RoomV2,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoomV2 {
+    pub enabled: bool,
+    pub data_dir: PathBuf,
+    pub credentials: Vec<phantom_room::Credential>,
+}
+
+impl Default for RoomV2 {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            data_dir: default_room_v2_data_dir(),
+            credentials: Vec::new(),
+        }
+    }
+}
+
+fn default_room_v2_data_dir() -> PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("phantom-room-v2")
+}
+
+fn expand_tilde(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    } else if raw == "~" {
+        if let Some(home) = dirs::home_dir() {
+            return home;
+        }
+    }
+    path
 }
 
 /// A model that answers in the room under an agent's name. The key is the
@@ -179,94 +203,22 @@ pub struct Assistant {
     pub endpoint: Option<String>,
 }
 
-/// Where a peer server dials to join someone else's room.
-#[derive(Debug, Clone)]
-pub struct Hub {
-    pub url: String,
-    pub token: String,
-    pub ca: Option<PathBuf>,
-}
-
 impl Default for Room {
     fn default() -> Self {
         Self {
             name: "main".into(),
             peer: crate::room::LOCAL_PEER.into(),
             post_url: "http://127.0.0.1:8099".into(),
-            agent_tokens: Default::default(),
-            peer_tokens: Default::default(),
-            client_tokens: Default::default(),
-            hub: None,
             workspace: None,
             peer_only: false,
             auto_start: false,
             assistant: None,
             peek: false,
             ca: None,
+            agent_chain_limit: crate::room::DEFAULT_AGENT_CHAIN_LIMIT,
+            v2: RoomV2::default(),
         }
     }
-}
-
-impl Room {
-    /// Tokens short enough to guess, each described for a startup warning.
-    /// A token is the whole of what stands in front of what it opens — a
-    /// shell-less room, yes, but also every agent the room can reach.
-    pub fn weak_tokens(&self) -> Vec<String> {
-        const MIN_LEN: usize = 16;
-        let tables = [
-            ("agent", &self.agent_tokens),
-            ("peer", &self.peer_tokens),
-            ("client", &self.client_tokens),
-        ];
-        let mut weak: Vec<String> = tables
-            .into_iter()
-            .flat_map(|(kind, table)| {
-                table
-                    .iter()
-                    .filter(|(_, token)| token.len() < MIN_LEN)
-                    .map(move |(name, _)| format!("the {kind} token for {name:?}"))
-            })
-            .collect();
-        if self.hub.as_ref().is_some_and(|hub| hub.token.len() < MIN_LEN) {
-            weak.push("the token for joining the hub".to_string());
-        }
-        weak
-    }
-
-    /// Which peer a bearer token belongs to. Same constant-time shape as
-    /// [`Self::agent_for_token`], and for the same reason.
-    pub fn peer_for_token(&self, token: &str) -> Option<&str> {
-        constant_time_lookup(&self.peer_tokens, token)
-    }
-
-    /// Which client device a bearer token belongs to. Constant-time, as above.
-    pub fn client_for_token(&self, token: &str) -> Option<&str> {
-        constant_time_lookup(&self.client_tokens, token)
-    }
-
-    /// Which agent a bearer token belongs to, in constant time.
-    ///
-    /// Compares against every configured token rather than stopping at the
-    /// first match, so response timing can't be used to learn how many agents
-    /// are configured or to recover a token prefix.
-    pub fn agent_for_token(&self, token: &str) -> Option<&str> {
-        constant_time_lookup(&self.agent_tokens, token)
-    }
-}
-
-fn constant_time_lookup<'a>(
-    table: &'a std::collections::BTreeMap<String, String>,
-    token: &str,
-) -> Option<&'a str> {
-    use subtle::ConstantTimeEq;
-    let mut found = None;
-    for (name, expected) in table {
-        let hit: bool = expected.as_bytes().ct_eq(token.as_bytes()).into();
-        if hit {
-            found = Some(name.as_str());
-        }
-    }
-    found
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +228,7 @@ pub struct Config {
     pub tls: Option<Tls>,
     pub web_root: PathBuf,
     pub pty_backend: PtyBackend,
+    pub vnc_target: Option<SocketAddr>,
     pub room: Room,
 }
 
@@ -292,6 +245,7 @@ impl ConfigFile {
             cert_key: self.cert_key.or(other.cert_key),
             web_root: self.web_root.or(other.web_root),
             pty_backend: self.pty_backend.or(other.pty_backend),
+            vnc_target: self.vnc_target.or(other.vnc_target),
             room: self.room.or(other.room),
         }
     }
@@ -427,6 +381,13 @@ impl Config {
             }
         };
 
+        let vnc_target = parse_vnc_target(
+            std::env::var("PHANTOM_VNC_TARGET")
+                .ok()
+                .or(file.vnc_target)
+                .as_deref(),
+        )?;
+
         let rf = file.room.unwrap_or_default();
         let room = Room {
             name: rf.name.unwrap_or_else(|| "main".into()),
@@ -434,12 +395,8 @@ impl Config {
             post_url: if peer_only {
                 format!("http://127.0.0.1:{}", addr.port())
             } else {
-                format!("{}://{addr}", if tls.is_some() { "https" } else { "http" })
+                room_post_url(addr, tls.is_some())
             },
-            agent_tokens: rf.agent_tokens.unwrap_or_default(),
-            peer_tokens: rf.peer_tokens.unwrap_or_default(),
-            client_tokens: rf.client_tokens.unwrap_or_default(),
-            hub: rf.hub.map(|h| Hub { url: h.url, token: h.token, ca: h.ca }),
             workspace: rf.workspace,
             peer_only,
             auto_start: rf.auto_start.unwrap_or(false),
@@ -456,10 +413,65 @@ impl Config {
                 None => None,
             },
             ca: rf.ca,
+            agent_chain_limit: rf
+                .agent_chain_limit
+                .unwrap_or(crate::room::DEFAULT_AGENT_CHAIN_LIMIT),
+            v2: {
+                let v2f = rf.v2.unwrap_or_default();
+                RoomV2 {
+                    enabled: v2f.enabled.unwrap_or(true),
+                    data_dir: v2f
+                        .data_dir
+                        .map(expand_tilde)
+                        .unwrap_or_else(default_room_v2_data_dir),
+                    credentials: v2f.credentials,
+                }
+            },
         };
 
-        Ok(Self { addr, auth, tls, web_root, pty_backend, room })
+        Ok(Self { addr, auth, tls, web_root, pty_backend, vnc_target, room })
     }
+}
+
+pub(crate) fn room_post_url(mut addr: SocketAddr, tls: bool) -> String {
+    if addr.ip().is_unspecified() {
+        addr.set_ip(if addr.is_ipv4() {
+            std::net::Ipv4Addr::LOCALHOST.into()
+        } else {
+            std::net::Ipv6Addr::LOCALHOST.into()
+        });
+    }
+    let scheme = if tls { "https" } else { "http" };
+    format!("{scheme}://{addr}")
+}
+
+pub(crate) fn parse_vnc_target(raw: Option<&str>) -> Result<Option<SocketAddr>, String> {
+    let default_target = SocketAddr::from(([127, 0, 0, 1], 5900));
+    let Some(raw) = raw else {
+        return Ok(Some(default_target));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("false")
+    {
+        return Ok(None);
+    }
+    let normalized = if let Some(rest) = trimmed.strip_prefix("localhost:") {
+        format!("127.0.0.1:{rest}")
+    } else {
+        trimmed.to_string()
+    };
+    let addr: SocketAddr = normalized
+        .parse()
+        .map_err(|e| format!("invalid vnc-target {raw:?}: {e}"))?;
+    if !addr.ip().is_loopback() {
+        return Err(format!(
+            "vnc-target {raw:?} must be a loopback address (e.g. 127.0.0.1:5900 or [::1]:5900)"
+        ));
+    }
+    Ok(Some(addr))
 }
 
 /// code-server writes `[::]:9888` for "all interfaces"; Rust wants `[::]:9888`
@@ -518,15 +530,29 @@ cert-key: /etc/letsencrypt/live/example/privkey.pem
     #[test]
     fn reads_the_room_block() {
         let cfg = parse(
-            "auth: none\nroom:\n  name: lab\n  peer: alpha\n  agent-tokens:\n    claude: tok-a\n",
+            "auth: none\nroom:\n  name: lab\n  peer: alpha\n",
         );
         let room = cfg.room.expect("room block");
         assert_eq!(room.name.as_deref(), Some("lab"));
         assert_eq!(room.peer.as_deref(), Some("alpha"));
-        assert_eq!(room.agent_tokens.unwrap().get("claude").unwrap(), "tok-a");
         // Off unless a machine's owner turns it on.
         assert_eq!(room.auto_start, None);
         assert_eq!(parse("room:\n  auto-start: true\n").room.unwrap().auto_start, Some(true));
+        assert_eq!(room.agent_chain_limit, None);
+        assert_eq!(
+            parse("room:\n  agent-chain-limit: 999\n")
+                .room
+                .unwrap()
+                .agent_chain_limit,
+            Some(999)
+        );
+        assert_eq!(
+            parse("room:\n  agent-chain-limit: 0\n")
+                .room
+                .unwrap()
+                .agent_chain_limit,
+            Some(0)
+        );
         let a = parse("room:\n  assistant:\n    name: ai\n    model: glm-4.6\n")
             .room
             .unwrap()
@@ -537,14 +563,12 @@ cert-key: /etc/letsencrypt/live/example/privkey.pem
 
     #[test]
     fn peer_only_needs_no_password() {
-        // The trap this avoids: a peer box refusing to start until you invent a
-        // password for a login form it never serves.
         let dir = std::env::temp_dir().join(format!("phantom-cfg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("peer-only.yaml");
         std::fs::write(
             &path,
-            "room:\n  peer-only: true\n  peer: b\n  hub:\n    url: wss://h/room/ws\n    token: t\n",
+            "room:\n  peer-only: true\n  peer: b\n",
         )
         .unwrap();
         std::env::set_var("PHANTOM_CONFIG", &path);
@@ -552,8 +576,6 @@ cert-key: /etc/letsencrypt/live/example/privkey.pem
         std::env::remove_var("PHANTOM_CONFIG");
         assert!(cfg.room.peer_only);
         assert_eq!(cfg.auth, Auth::None);
-        // Agents post to this box's own loopback listener, never to the address
-        // a full server would have advertised.
         assert!(cfg.room.post_url.starts_with("http://127.0.0.1:"));
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -568,31 +590,51 @@ cert-key: /etc/letsencrypt/live/example/privkey.pem
     }
 
     #[test]
-    fn token_resolves_to_its_agent_and_nothing_else() {
-        let mut agent_tokens = std::collections::BTreeMap::new();
-        agent_tokens.insert("claude".to_string(), "tok-a".to_string());
-        agent_tokens.insert("agy".to_string(), "tok-b".to_string());
-        let room = Room { agent_tokens, ..Room::default() };
-        // Short enough to guess, every one of them.
-        assert_eq!(room.weak_tokens().len(), room.agent_tokens.len());
-        let strong = Room {
-            client_tokens: [("phone".to_string(), "0123456789abcdef0123".to_string())].into(),
-            ..Room::default()
-        };
-        assert!(strong.weak_tokens().is_empty());
-        assert_eq!(room.agent_for_token("tok-b"), Some("agy"));
-        assert_eq!(room.agent_for_token("tok-c"), None);
-        // A prefix of a real token must not authenticate.
-        assert_eq!(room.agent_for_token("tok"), None);
-        assert_eq!(room.agent_for_token(""), None);
+    fn room_v2_defaults_enabled_and_parses_overrides() {
+        let default_room = Room::default();
+        assert!(default_room.v2.enabled);
+        assert!(default_room.v2.credentials.is_empty());
+
+        let cfg = parse(
+            "auth: none\nroom:\n  name: main\n  v2:\n    enabled: false\n    data-dir: /tmp/v2-custom\n",
+        );
+        let v2 = cfg.room.unwrap().v2.unwrap();
+        assert_eq!(v2.enabled, Some(false));
+        assert_eq!(v2.data_dir.unwrap().to_str(), Some("/tmp/v2-custom"));
+        assert!(v2.credentials.is_empty());
     }
 
     #[test]
     fn bind_addr_forms_parse() {
-        for addr in ["127.0.0.1:8099", "[::]:9888", "0.0.0.0:80", "192.0.2.5:8099"] {
+        for addr in ["127.0.0.1:8099", "[::]:9888", "0.0.0.0:80", "100.64.0.5:8099"] {
             assert!(
                 normalize_bind_addr(addr).parse::<SocketAddr>().is_ok(),
                 "{addr} should parse"
+            );
+        }
+    }
+
+    #[test]
+    fn vnc_target_enforces_loopback_and_disable_keywords() {
+        assert_eq!(
+            parse_vnc_target(None).unwrap(),
+            Some("127.0.0.1:5900".parse().unwrap())
+        );
+        assert_eq!(
+            parse_vnc_target(Some("localhost:5901")).unwrap(),
+            Some("127.0.0.1:5901".parse().unwrap())
+        );
+        assert_eq!(
+            parse_vnc_target(Some("[::1]:5902")).unwrap(),
+            Some("[::1]:5902".parse().unwrap())
+        );
+        for off in ["off", "none", "false", "  "] {
+            assert_eq!(parse_vnc_target(Some(off)).unwrap(), None);
+        }
+        for rejected in ["0.0.0.0:5900", "192.168.1.10:5900", "10.0.0.1:5900"] {
+            assert!(
+                parse_vnc_target(Some(rejected)).is_err(),
+                "{rejected} must be rejected"
             );
         }
     }

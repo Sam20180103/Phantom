@@ -1,0 +1,10 @@
+pub mod agent_commands;
+pub mod ai_session_commands;
+pub mod fs_commands;
+pub mod git_commands;
+pub mod history_commands;
+pub mod lsp_commands;
+pub mod net_commands;
+pub mod protocol;
+pub mod shell_commands;
+pub mod spaces_commands;

@@ -53,58 +53,61 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
         : {
             "@tauri-apps/api/core": path.resolve(
               __dirname,
-              "./src/lib/transport/core.ts",
+              "./src/bridge/core.ts",
             ),
             "@tauri-apps/api/event": path.resolve(
               __dirname,
-              "./src/lib/transport/event.ts",
+              "./src/bridge/event.ts",
             ),
             // Desktop-shell APIs. These must be aliased too, not just the IPC ones:
             // the real modules throw when `__TAURI_INTERNALS__` is absent, and Terax
-            // calls `getCurrentWindow()` during render — an exception there makes
+            // calls `getCurrentWindow()` during render - an exception there makes
             // React unmount the whole tree and the page goes blank.
             "@tauri-apps/api/window": path.resolve(
               __dirname,
-              "./src/lib/transport/window.ts",
+              "./src/bridge/window.ts",
             ),
             "@tauri-apps/api/webview": path.resolve(
               __dirname,
-              "./src/lib/transport/webview.ts",
+              "./src/bridge/webview.ts",
             ),
             "@tauri-apps/api/app": path.resolve(
               __dirname,
-              "./src/lib/transport/app.ts",
+              "./src/bridge/app.ts",
             ),
             "@tauri-apps/api/path": path.resolve(
               __dirname,
-              "./src/lib/transport/path.ts",
+              "./src/bridge/path.ts",
             ),
             // Separate entry point from window/webview, and it throws harder: the
             // real one reads `__TAURI_INTERNALS__.metadata` at call time.
             "@tauri-apps/api/webviewWindow": path.resolve(
               __dirname,
-              "./src/lib/transport/webviewWindow.ts",
+              "./src/bridge/webviewWindow.ts",
             ),
             // Settings/session persistence, backed by localStorage instead of files.
             "@tauri-apps/plugin-store": path.resolve(
               __dirname,
-              "./src/lib/transport/store.ts",
+              "./src/bridge/store.ts",
             ),
-            // Agent notifications — delivered through the service worker so they
+            // Agent notifications - delivered through the service worker so they
             // survive the tab being backgrounded, which is the case that matters.
             "@tauri-apps/plugin-notification": path.resolve(
               __dirname,
-              "./src/lib/transport/notification.ts",
+              "./src/bridge/notification.ts",
             ),
           }),
       // Shim keeps the ~117 kB CJS protocol package out of the bundle.
       "vscode-languageserver-protocol": path.resolve(
         __dirname,
-        "./src/modules/lsp/lib/protocolShim.ts",
+        "./src/features/lsp/lib/protocolShim.ts",
       ),
     },
   },
   build: {
+    // Keep desktop Tauri bundles separate so `pnpm tauri build` never
+    // overwrites the browser bundle served by `phantom-server` from `dist/`.
+    outDir: isTauri ? "dist-tauri" : "dist",
     target:
       process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome120" : "es2022",
     chunkSizeWarningLimit: 1500,
@@ -112,6 +115,7 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
       input: {
         main: path.resolve(__dirname, "index.html"),
         settings: path.resolve(__dirname, "settings.html"),
+        room: path.resolve(__dirname, "room.html"),
       },
       // Oxc drops `debugger` by default. These calls return undefined, so
       // marking them pure lets DCE strip them from production builds.
@@ -158,6 +162,7 @@ export default defineConfig(async ({ mode }): Promise<UserConfig> => ({
           if (id.includes("@ai-sdk/")) return "ai-sdk-shared";
 
           if (id.includes("/xterm/") || id.includes("@xterm/")) return "xterm";
+          if (id.includes("@novnc/")) return "novnc";
           // Lang packs and legacy modes are dynamically imported by
           // languageResolver; give each its own named chunk so they load on
           // demand instead of being glued into the codemirror core chunk.

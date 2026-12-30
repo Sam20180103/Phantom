@@ -27,7 +27,7 @@ pub async fn answer(state: Arc<AppState>, question: RoomMsg) {
     let Some(assistant) = state.config.room.assistant.as_ref() else {
         return;
     };
-    let me = Participant::agent(&state.rooms.local_peer, &assistant.name);
+    let me = Participant::agent(state.rooms.local_peer(), &assistant.name);
     // Shown as working in the roster while it thinks: a person who asked
     // should see it was heard.
     let _busy = state.rooms.assistant_working();
@@ -66,26 +66,26 @@ async fn ask(state: &Arc<AppState>, assistant: &Assistant, question: &RoomMsg) -
         question,
         &attached,
     );
-    crate::orchestrator::chat(&reqwest::Client::new(), &brain, &key, &messages).await
+    crate::agents::orchestrator::chat(&reqwest::Client::new(), &brain, &key, &messages).await
 }
 
 /// Which model to ask: the assistant's own, else the workspace's orchestrator.
 fn brain(
     state: &AppState,
     assistant: &Assistant,
-) -> Result<crate::orchestrator::OrchestratorConfig, String> {
+) -> Result<crate::agents::orchestrator::OrchestratorConfig, String> {
     if let Some(model) = &assistant.model {
-        return Ok(crate::orchestrator::OrchestratorConfig {
+        return Ok(crate::agents::orchestrator::OrchestratorConfig {
             endpoint: assistant
                 .endpoint
                 .clone()
-                .unwrap_or_else(|| crate::orchestrator::DEFAULT_ENDPOINT.to_string()),
+                .unwrap_or_else(|| crate::agents::orchestrator::DEFAULT_ENDPOINT.to_string()),
             model: model.clone(),
         });
     }
     let workspace = state.config.room.workspace.as_deref();
     workspace
-        .map(crate::orchestrator::load_config)
+        .map(crate::agents::orchestrator::load_config)
         .transpose()?
         .flatten()
         .ok_or_else(|| "no model: set room.assistant.model".to_string())

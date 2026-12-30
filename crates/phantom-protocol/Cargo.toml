@@ -1,0 +1,9 @@
+[package]
+name = "phantom-protocol"
+description = "Pure protocol codecs, OSC parsers, path safety validators, and fuzzy path matching shared between native Rust and WebAssembly"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true

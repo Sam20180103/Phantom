@@ -1,0 +1,362 @@
+{
+  "v": 2,
+  "principals": {
+    "alice": [
+      "human",
+      "chat",
+      "task:write",
+      "decision:approve"
+    ],
+    "bob": [
+      "human",
+      "decision:approve"
+    ],
+    "qa": [
+      "agent",
+      "task:verify"
+    ],
+    "smartbadge": [
+      "device",
+      "chat"
+    ],
+    "node13/codex": [
+      "agent",
+      "chat"
+    ],
+    "myclaw": [
+      "external_bot",
+      "chat"
+    ]
+  },
+  "artifact_utf8": "abc",
+  "cases": [
+    {
+      "name": "terminal_success",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r1","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":1,"event_id":"e1","at":"2026-12-25T01:00:01.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":2,"event_id":"e2","at":"2026-12-25T01:00:02.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":3,"event_id":"e3","at":"2026-12-25T01:00:03.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":4,"event_id":"e4","at":"2026-12-25T01:00:04.000Z","actor_id":"node13/codex","task_id":"T326","version":4,"kind":"artifact_verified","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}}},
+        {"event":{"v":2,"room_id":"main","seq":5,"event_id":"e5","at":"2026-12-25T01:00:05.000Z","actor_id":"node13/codex","task_id":"T326","version":5,"kind":"injection_intent","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":6,"event_id":"e6","at":"2026-12-25T01:00:06.000Z","actor_id":"node13/codex","task_id":"T326","version":6,"kind":"injected","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"authenticated_as":"node13/codex","receipt":{"v":2,"room_id":"main","event_id":"e7","task_id":"T326","kind":"acked","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":7,"event_id":"e7","at":"2026-12-25T01:00:07.000Z","actor_id":"node13/codex","task_id":"T326","version":7,"kind":"acked","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+        {"event":{"v":2,"room_id":"main","seq":8,"event_id":"e8","at":"2026-12-25T01:00:08.000Z","actor_id":"node13/codex","task_id":"T326","version":8,"kind":"started","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"branch":"review","worktree_id":"wt1","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+        {"event":{"v":2,"room_id":"main","seq":9,"event_id":"e9","at":"2026-12-25T01:00:09.000Z","actor_id":"node13/codex","task_id":"T326","version":9,"kind":"submitted","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changes":["profile/view"],"artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}],"checks":[{"command":"npm test","exit":0}],"gaps":[]}}},
+        {"authenticated_as":"qa","command":{"v":2,"room_id":"main","request_id":"r10","task_id":"T326","kind":"task.verify","expected_version":9,"data":{"verdict":"accept","evidence":["test/run1"]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":10,"event_id":"e10","at":"2026-12-25T01:00:10.000Z","actor_id":"qa","task_id":"T326","version":10,"kind":"task.accepted","data":{"evidence":["test/run1"]}}}
+      ],
+      "expect": {
+        "delivery": "acked",
+        "task": "done",
+        "injections": 1
+      }
+    },
+    {
+      "name": "terminal_crash",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r11","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":11,"event_id":"e11","at":"2026-12-25T01:00:11.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":12,"event_id":"e12","at":"2026-12-25T01:00:12.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":13,"event_id":"e13","at":"2026-12-25T01:00:13.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":14,"event_id":"e14","at":"2026-12-25T01:00:14.000Z","actor_id":"node13/codex","task_id":"T326","version":4,"kind":"artifact_verified","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}}},
+        {"event":{"v":2,"room_id":"main","seq":15,"event_id":"e15","at":"2026-12-25T01:00:15.000Z","actor_id":"node13/codex","task_id":"T326","version":5,"kind":"injection_intent","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"fault":"crash_after_terminal_write_before_receipt"},
+        {"event":{"v":2,"room_id":"main","seq":16,"event_id":"e16","at":"2026-12-25T01:00:16.000Z","actor_id":"node13/codex","task_id":"T326","version":6,"kind":"unknown","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"reason":"missing_receipt"}}},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"retry","task_id":"T326","kind":"delivery.retry","expected_version":6,"data":{"delivery_id":"d1"}},"result":"reconcile_required"}
+      ],
+      "expect": {
+        "delivery": "unknown",
+        "auto_retry": false,
+        "manual_resend": false,
+        "action": "reconcile"
+      }
+    },
+    {
+      "name": "reconciled",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r17","task_id":"T326","kind":"delivery.reconcile","expected_version":6,"data":{"delivery_id":"d1"}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":17,"event_id":"e17","at":"2026-12-25T01:00:17.000Z","actor_id":"node13/codex","task_id":"T326","version":7,"kind":"injected","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"evidence":"journal/write1"}}},
+        {"event":{"v":2,"room_id":"main","seq":18,"event_id":"e18","at":"2026-12-25T01:00:18.000Z","actor_id":"node13/codex","task_id":"T326","version":8,"kind":"acked","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
+      ],
+      "expect": {
+        "delivery": "acked",
+        "task": "open",
+        "extra_injections": 0
+      },
+      "resume": "terminal_crash"
+    },
+    {
+      "name": "attachment_retry",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r19","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":19,"event_id":"e19","at":"2026-12-25T01:00:19.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":20,"event_id":"e20","at":"2026-12-25T01:00:20.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":21,"event_id":"e21","at":"2026-12-25T01:00:21.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":22,"event_id":"e22","at":"2026-12-25T01:00:22.000Z","actor_id":"node13/codex","task_id":"T326","version":4,"kind":"artifact_failed","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"ref":"node10/spec.txt","reason":"digest_mismatch"}}},
+        {"event":{"v":2,"room_id":"main","seq":23,"event_id":"e23","at":"2026-12-25T01:00:23.000Z","actor_id":"node13/codex","task_id":"T326","version":5,"kind":"artifact_verified","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}}},
+        {"event":{"v":2,"room_id":"main","seq":24,"event_id":"e24","at":"2026-12-25T01:00:24.000Z","actor_id":"node13/codex","task_id":"T326","version":6,"kind":"injection_intent","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":25,"event_id":"e25","at":"2026-12-25T01:00:25.000Z","actor_id":"node13/codex","task_id":"T326","version":7,"kind":"injected","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":26,"event_id":"e26","at":"2026-12-25T01:00:26.000Z","actor_id":"node13/codex","task_id":"T326","version":8,"kind":"acked","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
+      ],
+      "expect": {
+        "delivery": "acked",
+        "injections": 1,
+        "fetches": 2
+      }
+    },
+    {
+      "name": "bot",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r27","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":27,"event_id":"e27","at":"2026-12-25T01:00:27.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":28,"event_id":"e28","at":"2026-12-25T01:00:28.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d2","attempt":2,"recipient":"myclaw","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":29,"event_id":"e29","at":"2026-12-25T01:00:29.000Z","actor_id":"alice","task_id":"T326","version":3,"kind":"task.reassigned","data":{"assignee":"myclaw","reason":"原节点未送达且已撤销","attempt":2}}},
+        {"event":{"v":2,"room_id":"main","seq":30,"event_id":"e30","at":"2026-12-25T01:00:30.000Z","actor_id":"hub","task_id":"T326","version":4,"kind":"registered","delivery_id":"d2","attempt":2,"recipient":"myclaw","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":31,"event_id":"e31","at":"2026-12-25T01:00:31.000Z","actor_id":"myclaw","task_id":"T326","version":5,"kind":"peer_stored","delivery_id":"d2","attempt":2,"recipient":"myclaw","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":32,"event_id":"e32","at":"2026-12-25T01:00:32.000Z","actor_id":"myclaw","task_id":"T326","version":6,"kind":"artifact_verified","delivery_id":"d2","attempt":2,"recipient":"myclaw","data":{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}}},
+        {"event":{"v":2,"room_id":"main","seq":33,"event_id":"e33","at":"2026-12-25T01:00:33.000Z","actor_id":"myclaw","task_id":"T326","version":7,"kind":"acked","delivery_id":"d2","attempt":2,"recipient":"myclaw","data":{"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+        {"authenticated_as":"node13/codex","receipt":{"v":2,"room_id":"main","task_id":"T326","delivery_id":"d1","attempt":1,"recipient":"node13/codex","kind":"submitted","event_id":"late1","data":{"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changes":["profile/view"],"checks":[],"artifacts":[],"gaps":["未复验"]}},"result":"audit_only"}
+      ],
+      "expect": {
+        "delivery": "acked",
+        "task": "open",
+        "injections": 0
+      }
+    },
+    {
+      "name": "replay",
+      "steps": [
+        {"fault":"hub_restart_and_reconnect","cursor":28,"replay_ids":["e29","e30","e31","e32","e33"],"result":"projection_only"}
+      ],
+      "expect": {
+        "delivery": "acked",
+        "injections": 0,
+        "registrations": 2
+      },
+      "resume": "bot"
+    },
+    {
+      "name": "legacy",
+      "steps": [
+        {"peer":"old","features":[],"chat":"可继续聊天","dispatch":"unsupported","label":"无接单回执能力"}
+      ],
+      "expect": {
+        "task": null,
+        "chat": true
+      }
+    },
+    {
+      "name": "race",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r34","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":34,"event_id":"e34","at":"2026-12-25T01:00:34.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":35,"event_id":"e35","at":"2026-12-25T01:00:35.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":36,"event_id":"e36","at":"2026-12-25T01:00:36.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":37,"event_id":"e37","at":"2026-12-25T01:00:37.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D1","category":"prototype","subject_ref":"prototype","revision":3,"background":"采用窄屏方案？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/prototype/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r1","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D1","choice_id":"approve","expected_revision":3,"reason":"已核对交互"}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":38,"event_id":"e38","at":"2026-12-25T01:00:38.000Z","actor_id":"alice","task_id":"T326","version":5,"kind":"decision.resolved","data":{"decision_id":"D1","choice_id":"approve","expected_revision":3,"reason":"已核对交互","revision":3}}},
+        {"authenticated_as":"bob","command":{"v":2,"room_id":"main","request_id":"r2","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D1","choice_id":"reject","expected_revision":3,"reason":"需调整"}},"result":"already_resolved"},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r1","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D1","choice_id":"approve","expected_revision":3,"reason":"已核对交互"}},"result":"replay"},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r1","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D1","choice_id":"reject","expected_revision":3,"reason":"需调整"}},"result":"idempotency_conflict"}
+      ],
+      "expect": {
+        "decisions_recorded": 1,
+        "status": "resolved",
+        "winner": "alice"
+      }
+    },
+    {
+      "name": "stale",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r39","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":39,"event_id":"e39","at":"2026-12-25T01:00:39.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":40,"event_id":"e40","at":"2026-12-25T01:00:40.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":41,"event_id":"e41","at":"2026-12-25T01:00:41.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":42,"event_id":"e42","at":"2026-12-25T01:00:42.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D1","category":"prototype","subject_ref":"prototype","revision":3,"background":"采用窄屏方案？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/prototype/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}},
+        {"event":{"v":2,"room_id":"main","seq":43,"event_id":"e43","at":"2026-12-25T01:00:43.000Z","actor_id":"alice","task_id":"T326","version":5,"kind":"decision.revised","data":{"decision_id":"D1","category":"prototype","subject_ref":"prototype","revision":4,"background":"采用窄屏方案？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/prototype/4"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r1","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D1","choice_id":"approve","expected_revision":3,"reason":"已核对交互"}},"result":"revision_conflict"}
+      ],
+      "expect": {
+        "status": "pending",
+        "revision": 4
+      }
+    },
+    {
+      "name": "device_only",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r44","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":44,"event_id":"e44","at":"2026-12-25T01:00:44.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":45,"event_id":"e45","at":"2026-12-25T01:00:45.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":46,"event_id":"e46","at":"2026-12-25T01:00:46.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":47,"event_id":"e47","at":"2026-12-25T01:00:47.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D1","category":"prototype","subject_ref":"prototype","revision":3,"background":"采用窄屏方案？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/prototype/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}},
+        {"authenticated_as":"smartbadge","command":{"v":2,"room_id":"main","request_id":"r1","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D1","choice_id":"approve","expected_revision":3,"reason":"已核对交互"}},"result":"forbidden"}
+      ],
+      "expect": {
+        "status": "pending",
+        "can_approve": false
+      }
+    },
+    {
+      "name": "reopen",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r48","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":48,"event_id":"e48","at":"2026-12-25T01:00:48.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":49,"event_id":"e49","at":"2026-12-25T01:00:49.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":50,"event_id":"e50","at":"2026-12-25T01:00:50.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":51,"event_id":"e51","at":"2026-12-25T01:00:51.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D1","category":"prototype","subject_ref":"prototype","revision":3,"background":"采用窄屏方案？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/prototype/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r1","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D1","choice_id":"approve","expected_revision":3,"reason":"已核对交互"}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":52,"event_id":"e52","at":"2026-12-25T01:00:52.000Z","actor_id":"alice","task_id":"T326","version":5,"kind":"decision.resolved","data":{"decision_id":"D1","choice_id":"approve","expected_revision":3,"reason":"已核对交互","revision":3}}},
+        {"event":{"v":2,"room_id":"main","seq":53,"event_id":"e53","at":"2026-12-25T01:00:53.000Z","actor_id":"alice","task_id":"T326","version":6,"kind":"decision.revised","data":{"decision_id":"D1","category":"prototype","subject_ref":"prototype","revision":4,"background":"采用窄屏方案？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/prototype/4"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}}
+      ],
+      "expect": {
+        "status": "pending",
+        "revision": 4,
+        "old_approval_valid": false
+      }
+    },
+    {
+      "name": "dependency",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r54","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":54,"event_id":"e54","at":"2026-12-25T01:00:54.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":55,"event_id":"e55","at":"2026-12-25T01:00:55.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":56,"event_id":"e56","at":"2026-12-25T01:00:56.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":57,"event_id":"e57","at":"2026-12-25T01:00:57.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D3","category":"policy","subject_ref":"dictionary","revision":3,"background":"隐藏未知等级？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/policy/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}},
+        {"authenticated_as":"bob","command":{"v":2,"room_id":"main","request_id":"r3","task_id":"T326","kind":"decision.resolve","data":{"decision_id":"D3","choice_id":"reject","expected_revision":3,"reason":"需调整"}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":58,"event_id":"e58","at":"2026-12-25T01:00:58.000Z","actor_id":"bob","task_id":"T326","version":5,"kind":"decision.resolved","data":{"decision_id":"D3","choice_id":"reject","expected_revision":3,"reason":"需调整","revision":3}}}
+      ],
+      "expect": {
+        "status": "resolved",
+        "rework": [
+          "T326"
+        ],
+        "unaffected": [
+          "T327"
+        ]
+      },
+      "initial": {
+        "T327": {
+          "stage": "in_progress",
+          "depends_on": []
+        }
+      }
+    },
+    {
+      "name": "timeout",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r59","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":59,"event_id":"e59","at":"2026-12-25T01:00:59.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":60,"event_id":"e60","at":"2026-12-25T01:01:00.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":61,"event_id":"e61","at":"2026-12-25T01:01:01.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":62,"event_id":"e62","at":"2026-12-25T01:01:02.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D2","category":"scope","subject_ref":"requirements","revision":3,"background":"保留导出能力？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/scope/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}},
+        {"clock":"2026-12-26T00:01:00Z","result":"remind_only"}
+      ],
+      "expect": {
+        "status": "pending",
+        "paused": [
+          "T326"
+        ]
+      }
+    },
+    {
+      "name": "first_run",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r63","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":63,"event_id":"e63","at":"2026-12-25T01:01:03.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":64,"event_id":"e64","at":"2026-12-25T01:01:04.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":65,"event_id":"e65","at":"2026-12-25T01:01:05.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":66,"event_id":"e66","at":"2026-12-25T01:01:06.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D4","category":"first_run","subject_ref":"build","revision":3,"background":"核心流程可用？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/first_run/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}}
+      ],
+      "expect": {
+        "status": "pending"
+      }
+    },
+    {
+      "name": "final_acceptance",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r67","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":67,"event_id":"e67","at":"2026-12-25T01:01:07.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":68,"event_id":"e68","at":"2026-12-25T01:01:08.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":69,"event_id":"e69","at":"2026-12-25T01:01:09.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":70,"event_id":"e70","at":"2026-12-25T01:01:10.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"decision.opened","data":{"decision_id":"D5","category":"final_acceptance","subject_ref":"release","revision":3,"background":"接受本轮交付？","choices":[{"choice_id":"approve","label":"接受","impact":"解除相关等待"},{"choice_id":"reject","label":"退回","impact":"相关任务返工"}],"recommended":"approve","rationale":"本轮样例已核对","evidence":["evidence/final_acceptance/3"],"approvers":["alice","bob"],"blocks":["T326"],"deadline":"2026-12-26T00:00:00Z","no_action":"保持等待"}}}
+      ],
+      "expect": {
+        "status": "pending",
+        "auto_merge": false
+      }
+    },
+    {
+      "name": "retry",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r71","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":71,"event_id":"e71","at":"2026-12-25T01:01:11.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":72,"event_id":"e72","at":"2026-12-25T01:01:12.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"retry1","task_id":"T326","kind":"delivery.retry","expected_version":2,"data":{"delivery_id":"d1"}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":74,"event_id":"e74","at":"2026-12-25T01:01:14.000Z","actor_id":"hub","task_id":"T326","version":3,"kind":"retry_scheduled","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"retry1","task_id":"T326","kind":"delivery.retry","expected_version":2,"data":{"delivery_id":"d1"}},"result":"replay"},
+        {"event":{"v":2,"room_id":"main","seq":75,"event_id":"e75","at":"2026-12-25T01:01:15.000Z","actor_id":"node13/codex","task_id":"T326","version":4,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}}
+      ],
+      "expect": {
+        "registrations": 1,
+        "injections": 0
+      }
+    },
+    {
+      "name": "return",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r76","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":76,"event_id":"e76","at":"2026-12-25T01:01:16.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":77,"event_id":"e77","at":"2026-12-25T01:01:17.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":78,"event_id":"e78","at":"2026-12-25T01:01:18.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":79,"event_id":"e79","at":"2026-12-25T01:01:19.000Z","actor_id":"node13/codex","task_id":"T326","version":4,"kind":"artifact_verified","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}}},
+        {"event":{"v":2,"room_id":"main","seq":80,"event_id":"e80","at":"2026-12-25T01:01:20.000Z","actor_id":"node13/codex","task_id":"T326","version":5,"kind":"injection_intent","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":81,"event_id":"e81","at":"2026-12-25T01:01:21.000Z","actor_id":"node13/codex","task_id":"T326","version":6,"kind":"injected","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":82,"event_id":"e82","at":"2026-12-25T01:01:22.000Z","actor_id":"node13/codex","task_id":"T326","version":7,"kind":"acked","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+        {"event":{"v":2,"room_id":"main","seq":83,"event_id":"e83","at":"2026-12-25T01:01:23.000Z","actor_id":"node13/codex","task_id":"T326","version":8,"kind":"started","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","worktree_id":"wt2","branch":"review"}}},
+        {"event":{"v":2,"room_id":"main","seq":84,"event_id":"e84","at":"2026-12-25T01:01:24.000Z","actor_id":"node13/codex","task_id":"T326","version":9,"kind":"submitted","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"commit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","changes":["profile/view"],"checks":[],"artifacts":[],"gaps":["缺少跨角色测试"]}}},
+        {"authenticated_as":"qa","command":{"v":2,"room_id":"main","request_id":"r85","task_id":"T326","kind":"task.verify","expected_version":9,"data":{"verdict":"return","reason":"补跨角色测试","evidence":["test/run2"]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":85,"event_id":"e85","at":"2026-12-25T01:01:25.000Z","actor_id":"qa","task_id":"T326","version":10,"kind":"task.returned","data":{"verdict":"return","reason":"补跨角色测试","evidence":["test/run2"]}}}
+      ],
+      "expect": {
+        "task": "in_progress",
+        "delivery": "acked"
+      }
+    },
+    {
+      "name": "cancel",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r86","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":86,"event_id":"e86","at":"2026-12-25T01:01:26.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":87,"event_id":"e87","at":"2026-12-25T01:01:27.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":88,"event_id":"e88","at":"2026-12-25T01:01:28.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r89","task_id":"T326","kind":"task.cancel","expected_version":3,"data":{"reason":"范围撤销"}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":89,"event_id":"e89","at":"2026-12-25T01:01:29.000Z","actor_id":"alice","task_id":"T326","version":4,"kind":"task.cancelled","data":{"reason":"范围撤销"}}}
+      ],
+      "expect": {
+        "task": "cancelled",
+        "dispatch": false
+      }
+    },
+    {
+      "name": "lost_ack",
+      "steps": [
+        {"authenticated_as":"alice","command":{"v":2,"room_id":"main","request_id":"r90","task_id":"T326","kind":"task.create","expected_version":0,"data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}},"result":"ok"},
+        {"event":{"v":2,"room_id":"main","seq":90,"event_id":"e90","at":"2026-12-25T01:01:30.000Z","actor_id":"alice","task_id":"T326","version":1,"kind":"task.created","data":{"workspace_id":"IT","goal":"核对档案可见范围","assignee":"node13/codex","verifier":"qa","scope":["profile/"],"forbidden":["auth/"],"depends_on":[],"acceptance":["跨角色检查"],"repo":"IT","baseline":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","artifacts":[{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}]}}},
+        {"event":{"v":2,"room_id":"main","seq":91,"event_id":"e91","at":"2026-12-25T01:01:31.000Z","actor_id":"hub","task_id":"T326","version":2,"kind":"registered","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":92,"event_id":"e92","at":"2026-12-25T01:01:32.000Z","actor_id":"node13/codex","task_id":"T326","version":3,"kind":"peer_stored","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":93,"event_id":"e93","at":"2026-12-25T01:01:33.000Z","actor_id":"node13/codex","task_id":"T326","version":4,"kind":"artifact_verified","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"ref":"node10/spec.txt","sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","bytes":3,"required":true}}},
+        {"event":{"v":2,"room_id":"main","seq":94,"event_id":"e94","at":"2026-12-25T01:01:34.000Z","actor_id":"node13/codex","task_id":"T326","version":5,"kind":"injection_intent","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"event":{"v":2,"room_id":"main","seq":95,"event_id":"e95","at":"2026-12-25T01:01:35.000Z","actor_id":"node13/codex","task_id":"T326","version":6,"kind":"injected","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{}}},
+        {"fault":"receipt_lost_and_execution_unverifiable"},
+        {"event":{"v":2,"room_id":"main","seq":96,"event_id":"e96","at":"2026-12-25T01:01:36.000Z","actor_id":"node13/codex","task_id":"T326","version":7,"kind":"unknown","delivery_id":"d1","attempt":1,"recipient":"node13/codex","data":{"reason":"execution_unverified"}}}
+      ],
+      "expect": {
+        "delivery": "unknown",
+        "auto_retry": false,
+        "manual_resend": false
+      }
+    }
+  ]
+}

@@ -1,4 +1,7 @@
 agents:
+  codex:
+    cmd: codex --no-alt-screen
+    role: 代码开发与审查
   claude:
     cmd: claude
     role: 后端 + Python AI 引擎

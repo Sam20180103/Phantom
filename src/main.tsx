@@ -1,7 +1,7 @@
 // Must run before any module that touches crypto.randomUUID; Phantom is
 // usually served over plain HTTP on a mesh address (an insecure context).
-import { requestNotificationPermissionOnFirstGesture } from "./lib/transport/notification";
-import { installSecureContextPolyfills } from "./lib/transport/secureContextPolyfill";
+import { requestNotificationPermissionOnFirstGesture } from "./bridge/notification";
+import { installSecureContextPolyfills } from "./bridge/secureContextPolyfill";
 
 installSecureContextPolyfills();
 

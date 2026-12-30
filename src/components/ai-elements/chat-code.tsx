@@ -2,7 +2,7 @@
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { useChatStore } from "@/modules/ai/store/chatStore";
+import { useChatStore } from "@/features/ai/store/chatStore";
 import {
   ArrowRight01Icon,
   CheckmarkCircle01Icon,

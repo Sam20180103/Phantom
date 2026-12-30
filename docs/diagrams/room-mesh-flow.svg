@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 584" width="1120" height="584" role="img" aria-label="Multi-Agent Room &amp; Cross-Host Mesh Flow">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#0d9488"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#d97706"/>
+    </marker>
+    <style>
+      text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1120" height="584" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+    <text x="24" y="34" font-size="17" font-weight="700" fill="#0f172a">Multi-Agent Room &amp; Cross-Host Mesh Flow</text>
+  <line x1="120.0" y1="114" x2="120.0" y2="560" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="12.0" y="66" width="216" height="48" rx="8" fill="#f8fafc" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="120.0" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Browser / Room Client</text>
+  <text x="120.0" y="104" text-anchor="middle" font-size="10.8" fill="#475569">/ws or /room/client</text>
+  <line x1="413.3333333333333" y1="114" x2="413.3333333333333" y2="560" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="305.3333333333333" y="66" width="216" height="48" rx="8" fill="#f8fafc" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="413.3333333333333" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Hub phantom-server</text>
+  <text x="413.3333333333333" y="104" text-anchor="middle" font-size="10.8" fill="#475569">Room Log &amp; Directory</text>
+  <line x1="706.6666666666666" y1="114" x2="706.6666666666666" y2="560" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="598.6666666666666" y="66" width="216" height="48" rx="8" fill="#f8fafc" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="706.6666666666666" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Peer phantom-server</text>
+  <text x="706.6666666666666" y="104" text-anchor="middle" font-size="10.8" fill="#475569">Outbound WSS /room/ws</text>
+  <line x1="1000.0" y1="114" x2="1000.0" y2="560" stroke="#cbd5e1" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <rect x="892.0" y="66" width="216" height="48" rx="8" fill="#f8fafc" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="1000.0" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Remote Agent</text>
+  <text x="1000.0" y="104" text-anchor="middle" font-size="10.8" fill="#475569">@peer/codex in rmux</text>
+  <line x1="120.0" y1="144" x2="413.3333333333333" y2="144" stroke="#2563eb" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <rect x="167.66666666666663" y="127" width="198.0" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
+  <text x="266.66666666666663" y="138" text-anchor="middle" font-size="10.5" font-weight="600" fill="#2563eb">Post '@peer/codex implement X'</text>
+  <path d="M 413.3333333333333 190 L 457.3333333333333 190 L 457.3333333333333 210 L 415.3333333333333 210" fill="none" stroke="#0d9488" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="465.3333333333333" y="204" font-size="11.5" font-weight="600" fill="#1e293b">Persist to Room log &amp; broadcast</text>
+  <line x1="413.3333333333333" y1="236" x2="706.6666666666666" y2="236" stroke="#7e22ce" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <rect x="451.7" y="219" width="216.6" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
+  <text x="560.0" y="230" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7e22ce">Forward mention over WSS /room/ws</text>
+  <path d="M 706.6666666666666 282 L 750.6666666666666 282 L 750.6666666666666 302 L 708.6666666666666 302" fill="none" stroke="#7e22ce" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="758.6666666666666" y="296" font-size="11.5" font-weight="600" fill="#1e293b">Check AgentTracker (idle / busy / stopped)</text>
+  <rect x="44" y="312" width="1032" height="28" rx="6" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="560.0" y="330" text-anchor="middle" font-size="11.5" font-weight="700" fill="#334155">If stopped and auto-start enabled: spawn agent in rmux from .phantom/agents.yaml</text>
+  <line x1="706.6666666666666" y1="374" x2="1000.0" y2="374" stroke="#d97706" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <rect x="726.4333333333333" y="357" width="253.8" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
+  <text x="853.3333333333333" y="368" text-anchor="middle" font-size="10.5" font-weight="600" fill="#d97706">Inject prompt when idle (queue if busy)</text>
+  <line x1="1000.0" y1="420" x2="706.6666666666666" y2="420" stroke="#0d9488" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <rect x="695.4333333333333" y="403" width="315.8" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
+  <text x="853.3333333333333" y="414" text-anchor="middle" font-size="10.5" font-weight="600" fill="#0d9488">phantom-server say '@claude done' --ref report.md</text>
+  <line x1="706.6666666666666" y1="466" x2="413.3333333333333" y2="466" stroke="#7e22ce" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <rect x="408.29999999999995" y="449" width="303.40000000000003" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
+  <text x="560.0" y="460" text-anchor="middle" font-size="10.5" font-weight="600" fill="#7e22ce">Relay post + handoff metadata over WSS /room/ws</text>
+  <line x1="413.3333333333333" y1="512" x2="120.0" y2="512" stroke="#2563eb" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <rect x="102.56666666666663" y="495" width="328.2" height="15" rx="3" fill="#ffffff" fill-opacity="0.94"/>
+  <text x="266.66666666666663" y="506" text-anchor="middle" font-size="10.5" font-weight="600" fill="#2563eb">Broadcast reply &amp; handoff link to Room participants</text>
+</svg>

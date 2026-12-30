@@ -1,12 +1,12 @@
 import { type RefObject, useCallback, useEffect, useState } from "react";
 import { homeDir } from "@tauri-apps/api/path";
-import { native } from "@/modules/ai/lib/native";
-import type { Tab } from "@/modules/tabs";
+import { native } from "@/features/ai/lib/native";
+import type { Tab } from "@/shell/tabs";
 import {
   getWslHome,
   LOCAL_WORKSPACE,
   type WorkspaceEnv,
-} from "@/modules/workspace";
+} from "@/features/workspace";
 
 async function resolveEnvHome(env: WorkspaceEnv): Promise<string> {
   return env.kind === "wsl"

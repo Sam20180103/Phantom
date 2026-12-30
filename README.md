@@ -1,156 +1,160 @@
-# Phantom
+<div align="center">
+  <img src="public/logo.png" width="120" height="120" alt="Phantom" />
+  <h1>Phantom</h1>
+  <p><strong>Self-hosted browser &amp; desktop workspace for persistent Claude Code, Codex, and multi-agent collaboration.</strong></p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0" /></a>
+    <img src="https://img.shields.io/badge/terminal-Ghostty%20WASM%20%2B%20WebGPU%2FWebGL-111827.svg" alt="Ghostty WASM + WebGPU/WebGL" />
+    <img src="https://img.shields.io/badge/backend-Rust%20%2F%20Axum%20%2B%20Tauri%202-dea584.svg" alt="Rust / Axum + Tauri 2" />
+    <img src="https://img.shields.io/badge/frontend-React%2019%20%2B%20TypeScript-61dafb.svg" alt="React 19 + TypeScript" />
+  </p>
+</div>
 
-Phantom is an open-source, terminal-first development workspace based on
-[Terax v0.9.0](https://github.com/crynta/terax-ai/tree/v0.9.0). It adds a
-headless Rust gateway so you can reattach to server-side rmux sessions from
-a browser and coordinate tools like Codex and Claude Code in a shared Room.
+---
+
+Phantom turns a remote Linux/macOS host into a fast, terminal-first AI development workspace you can open from **any browser, laptop, or phone** (or run natively as a Tauri 2 desktop app).
+
+Close your browser, switch networks, or walk away from your desk. Your **Claude Code**, **Codex**, **Gemini CLI**, and shell sessions keep running on the server via `rmux`. When you reconnect, Phantom replays the output still retained by the server. Coordinate multiple CLI agents in a shared **Room** using `@mentions` and file handoffs.
 
 ![Codex running in a server-side rmux session opened in the Phantom browser workspace](docs/screenshots/codex.png)
 
-## What you can do
+## Why Phantom
 
-- Use split terminals, a code editor, a file explorer, Git tools, and web preview in one workspace.
-- Run the workspace on a remote host with `phantom-server` and connect through a browser.
-- Open an existing rmux terminal from the browser and continue using the CLI tools running on your server.
-- Use Room to assign work with `@mentions`, follow agent status, and pass results to the next CLI agent.
-- Connect the AI panel to a supported provider with your own credentials or use a local model.
+- **Persistent AI CLI sessions from any browser**: Run `codex`, `claude`, `opencode`, or any TUI on your server with `pty-backend: rmux`. Reattach from another device to resume the same session.
+- **Multi-agent Room collaboration**: Mention `@codex` to implement a feature and hand off the diff or report to `@claude` for review in the same shared timeline, with automatic idle-state delivery and `.phantom/handoff/` attachments.
+- **Ghostty WASM + WebGPU / WebGL terminal**: Uses an adapted Ghostty VT core compiled to WebAssembly with WebGPU rendering (and WebGL fallback) plus bounded binary PTY flow control.
+- **Full workspace in one tab**: Split terminals, CodeMirror 6 editor with AI edit diffs and shared LSP (both desktop and headless browser), file explorer with upload/download, Markdown preview with lazy Mermaid architecture diagram rendering, Git source control & commit graph, and web preview.
+- **BYOK AI panel & desktop parity**: Connect OpenAI, Anthropic, Google, DeepSeek, OpenRouter, or local models (Ollama, LM Studio, MLX) with your own keys, or run the same codebase as a native Tauri 2 desktop app.
 
-## Build from source
+<div align="center">
+  <img src="docs/screenshots/room.png" alt="Phantom Room showing a Codex and Claude Code handoff, a linked review file, and a draft mention" width="460" />
+  <br />
+  <sub><em>Shared Room: assign tasks with @mentions, track live agent status, and pass handoff artifacts between CLI agents.</em></sub>
+</div>
 
-Install [Rust](https://rustup.rs/), Node.js 22 or newer, and the pnpm version
-specified in [package.json](package.json). Desktop builds also require the
-[Tauri platform prerequisites](https://tauri.app/start/prerequisites/).
+## 60-Second Quick Start (Local)
+
+Prerequisites: [Rust](https://rustup.rs/), Node.js 22+, and the `pnpm` version in [package.json](package.json).
 
 ```sh
+git clone https://github.com/Sam20180103/Phantom.git
+cd Phantom
+
 pnpm install --frozen-lockfile
 pnpm run build
 cargo build --locked -p phantom-server --release
 ```
 
-For desktop development, run `pnpm tauri dev`. To build a desktop bundle,
-run `pnpm tauri build`.
+Start the server locally (no config file or TLS certificate required on loopback):
 
-For architecture and current integration status, see [TERAX.md](TERAX.md)
-and [INTEGRATION-v0.9.0.md](INTEGRATION-v0.9.0.md). See
-[CONTRIBUTING.md](CONTRIBUTING.md) for contribution and verification steps.
-
-## Browser access over HTTPS
-
-Use a certificate and its private key in PEM format. For local testing, run
-`scripts/gen-phantom-cert.sh` to generate a certificate and key. In
-`~/.config/phantom/config.yaml`, set your own username and password and
-point Phantom at both files using absolute paths. Install
-[rmux](crates/phantom-server/README.md#prerequisites) for the terminal backend
-in this example.
-
-```yaml
-bind-addr: "127.0.0.1:8099"
-auth: password
-username: operator
-password: "replace-with-a-long-unique-password"
-cert: /home/you/.config/phantom/cert.pem
-cert-key: /home/you/.config/phantom/key.pem
-pty-backend: rmux
+```sh
+PHANTOM_PASSWORD="change-me" ./target/release/phantom-server
 ```
 
-Run `./target/release/phantom-server` from the repository root and open
-`https://localhost:8099`. Trust the local certificate on your client first.
-For remote access, bind to the intended host interface and use a certificate
-that the client trusts and that covers the hostname or IP in the URL.
-See the [server setup guide](crates/phantom-server/README.md#https-with-a-custom-login)
-for environment overrides, password hashes, and certificate options.
+Open `http://localhost:8099` and sign in with the password you set.
 
-<img src="docs/screenshots/sign-in.png" alt="Phantom browser sign-in form with username and password fields" width="480">
+For native desktop development, install the [Tauri platform prerequisites](https://tauri.app/start/prerequisites/) and run `pnpm tauri dev` (or `pnpm tauri build`).
 
-## Use Codex in a server-side terminal
+## Persistent Remote Sessions (HTTPS + rmux)
 
-Install [rmux](crates/phantom-server/README.md#prerequisites) and your CLI tools
-on the server. With `pty-backend: rmux`, open a terminal in Phantom and run
-`codex`, or reattach to a detached rmux session you started on the server.
-In the browser, choose the session from the **Reattach** section of the
-new-tab menu. Closing the browser leaves the session running on the server.
-Use your CLI's own sign-in flow on the server. Phantom's username and password
-control access to the browser workspace.
+To keep terminals and AI CLI sessions alive across browser reloads, network drops, and server restarts, install [rmux](crates/phantom-server/README.md#prerequisites) and enable HTTPS.
+
+1. Generate a local TLS certificate (or reuse your existing cert / `code-server` config):
+
+   ```sh
+   scripts/certs/gen-phantom-cert.sh
+   ```
+
+2. Create `~/.config/phantom/config.yaml` (`chmod 600`):
+
+   ```yaml
+   bind-addr: "127.0.0.1:8099"
+   auth: password
+   username: operator
+   password: "replace-with-a-long-unique-password"
+   cert: /home/you/.config/phantom/cert.pem
+   cert-key: /home/you/.config/phantom/key.pem
+   pty-backend: rmux
+   ```
+
+3. Run `./target/release/phantom-server` from the repository root and open `https://localhost:8099` (trust the certificate on your client first).
+
+Open the new-tab menu and choose any detached session under **Reattach** to pick up where you left off.
 
 ![Phantom shows a detached rmux session ready to reopen](docs/screenshots/reattach.png)
 
-## Coordinate AI tools in Room
+See [crates/phantom-server/README.md](crates/phantom-server/README.md) for environment overrides, Argon2 password hashes, reverse proxies, and multi-host mesh certificates.
 
-Room gives you and your CLI agents a shared conversation. For example, ask
-Codex to implement a change, then hand the result to Claude Code for review.
-Each agent runs in its own rmux terminal. Room shows agent status and delivers
-messages to the named agent. Agents can post updates and attach handoff files.
+## Coordinate Multiple AI Agents in Room
 
-<img src="docs/screenshots/room.png" alt="Phantom Room showing a Codex and Claude Code handoff, a linked review file, and a draft mention" width="400">
+See the [Room upgrade proposal (中文)](docs/archive/ROOM-UPGRADE-PLAN.md) for scrollback troubleshooting and proposed delivery receipts, human review, and task tracking.
 
-*Room with example messages from a demo workspace.*
+Each CLI agent runs in its own persistent `rmux` terminal. Room tracks whether each agent is idle, working, or waiting for attention, queues follow-ups while busy, and lets agents post replies or attach handoff files.
 
-### Configure one server
+1. Declare agents in `.phantom/agents.yaml` inside your project:
 
-Install and sign in to each CLI on the server as the OS user running
-`phantom-server`. Make sure the server can find `rmux`, `codex`, and `claude`
-on its `PATH`. In your project directory, create `.phantom/agents.yaml`:
+   ```yaml
+   agents:
+     codex:
+       cmd: codex
+       role: Implement changes and run tests
+     claude:
+       cmd: claude
+       role: Review changes and test coverage
+   ```
 
-```yaml
-agents:
-  codex:
-    cmd: codex
-    role: Implement changes and run tests
-  claude:
-    cmd: claude
-    role: Review changes and test coverage
-```
+2. Add a `room` block to `~/.config/phantom/config.yaml` with unique tokens (`openssl rand -hex 32`):
 
-In the server's `config.yaml`, keep the HTTPS and login settings above and
-`pty-backend: rmux`. Add the `room` block below with the absolute path of the
-same project in `workspace`.
-Generate a different token for each agent with `openssl rand -hex 32` and
-replace the placeholders. Keep the server config outside the project with
-permissions `0600`.
+   ```yaml
+   room:
+     name: development
+     peer: dev
+     workspace: /home/you/project
+     auto-start: true
+     agent-tokens:
+       codex: "replace-with-codex-token"
+       claude: "replace-with-claude-token"
+   ```
 
-```yaml
-room:
-  name: development
-  peer: dev
-  workspace: /home/you/project
-  auto-start: true
-  agent-tokens:
-    codex: "replace-with-codex-token"
-    claude: "replace-with-claude-token"
-```
+3. Restart `phantom-server`, open **Room** in the sidebar, and post:
 
-After restarting `phantom-server`, open the project in the browser and select
-**Room** in the sidebar. Try sending `@codex Add tests for the note search and report back.`
-With `auto-start: true`, a mention can start a configured agent. You can set
-it to `false` and start each agent using **Agents > Open** before mentioning it.
+   ```text
+   @codex Add tests for the note search and report back.
+   ```
 
-Agents started by Phantom receive their Room credentials in the session
-environment. They can use the reply command included with a Room message, for
-example:
+Agents started by Phantom receive their Room credentials in the session environment and can reply or hand off to another agent directly:
 
 ```sh
-phantom-server say "@claude The search tests are ready for review."
+phantom-server say "@claude The search tests are ready for review." --ref report.md
 ```
 
-Use `--ref report.md` to attach a file from the project's `.phantom/handoff/`
-directory. For a Room shared across machines, configure a hub and peers and
-address remote agents as `@peer/agent`. See the [multi-host setup guide](crates/phantom-server/README.md#across-machines).
+For Rooms spanning multiple machines, configure a hub and peers and address remote agents as `@peer/agent`. See the [multi-host setup guide](crates/phantom-server/README.md#across-machines).
 
-## Upstream and acknowledgments
+## Repository Layout
 
-Phantom is an independently maintained fork of [Terax](https://github.com/crynta/terax-ai).
-Terax provides the foundation for the terminal, editor, file explorer, Git
-interface, and AI workspace. Phantom extends that foundation with
-`phantom-core`, the browser and WebSocket gateway, persistent remote PTYs,
-and Room-based agent collaboration.
+- `src/` - React 19 frontend: `bridge/` (WebSocket / Tauri IPC boundary), `shell/` (workspace chrome), `features/` (terminal, editor, explorer, git, ai, room, lsp, settings, and more), `app/` (coordinator).
+- `crates/phantom-core`, `crates/phantom-room`, `crates/phantom-server` - shared Rust core (PTY, fs, git, LSP host), Room protocol, and the headless Axum gateway.
+- `crates/phantom-protocol`, `crates/phantom-wasm`, `packages/phantom-wasm` - OS-free wire/OSC/path kernel and its WebAssembly facade (`@phantom/wasm`).
+- `crates/phantom-ai` - pure Rust AI providers, security deny-list, tool approval gate, and turn state machine.
+- `src-tauri/` - Tauri 2 desktop shell. `scripts/` - `build/`, `certs/`, and `integration/` helpers. `docs/` - see the [documentation index](docs/README.md).
 
-Thank you to [crynta](https://github.com/crynta) and the Terax contributors
-for building Terax and sharing it as open source. For official Terax
-releases and documentation, see the [upstream repository](https://github.com/crynta/terax-ai)
-and [Terax documentation](https://terax.app/docs).
+## Architecture & Documentation
+
+- [docs/README.md](docs/README.md) - Documentation index covering architecture, contracts, build guides, diagrams, design notes, and archives.
+- [docs/architecture.md](docs/architecture.md) - Current Phantom system architecture (Client/Server & multi-host Room Mesh topology, functional architecture, endpoints, VNC & Room data flows).
+- [docs/contracts/room-v2-contract.md](docs/contracts/room-v2-contract.md) - Room v2 protocol contract and evolution checklist.
+- [AGENTS.md](AGENTS.md) - Living architecture guide (shared Rust core, Ghostty WASM/WebGPU pipeline, PTY stream flow control, security model).
+- [crates/phantom-server/README.md](crates/phantom-server/README.md) - Headless server configuration, HTTPS, `rmux`, and multi-host Room mesh.
+- [docs/macos-build.md](docs/macos-build.md) - Building the macOS desktop app locally and connecting to a remote Room hub.
+- [docs/archive/INTEGRATION-v0.9.0.md](docs/archive/INTEGRATION-v0.9.0.md) - Historical Terax v0.9.0 integration status and verification evidence.
+- [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md) - Development setup, checks, and contribution guidelines.
+
+## Upstream & Acknowledgments
+
+Phantom is an independently maintained fork of [Terax](https://github.com/crynta/terax-ai) (`v0.9.0`). Terax provides the foundation for the Ghostty WASM terminal, CodeMirror 6 editor, file explorer, Git interface, and BYOK AI workspace. Phantom extends that foundation with `phantom-core`, the headless Rust/Axum WebSocket gateway (`phantom-server`), persistent `rmux` remote PTYs, mobile/browser ergonomics, and Room-based multi-agent collaboration.
+
+Thank you to [crynta](https://github.com/crynta) and the Terax contributors, as well as the [Ghostty](https://github.com/ghostty-org/ghostty), [Restty](https://github.com/wiedymi/restty), and [rmux](https://github.com/helvesec/rmux) projects.
 
 ## License
 
-Phantom is distributed under the [Apache License 2.0](LICENSE), except
-where files or components identify their own licenses. See [NOTICE](NOTICE)
-for upstream attribution and the licenses of bundled terminal components.
+Phantom is distributed under the [Apache License 2.0](LICENSE), except where files or components identify their own licenses. See [NOTICE](NOTICE) for upstream attribution and bundled terminal component licenses.

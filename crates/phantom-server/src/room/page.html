@@ -107,9 +107,9 @@
 
 <form id="gate" hidden>
   <h1>Join the room</h1>
-  <p>Paste the room token this server's owner gave you (<code>room.client-tokens</code>).
-     It reaches the room only — not a shell, not files.</p>
-  <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="room token" required>
+  <p>Sign in via <a href="/login" style="color:var(--accent)">Account Login</a>, or paste a paired Device Token.
+     Device tokens reach the room only, never a shell or files.</p>
+  <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="Device token" required>
   <p id="gate-error" class="error" role="alert" hidden></p>
   <button class="primary" type="submit">Join</button>
 </form>
@@ -209,21 +209,18 @@ function connect() {
   const previous = socket;
   socket = null;
   previous?.close();
-  token = saved.get();
-  if (!token) return askForToken();
+  token = saved.get() || "__session__";
   const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/room/client";
   const s = new WebSocket(url);
   socket = s;
   let opened = false;
   let ready = false;
-  // Only once a keepalive has been seen: a server too old to send them would
-  // otherwise look dead every quiet minute.
   let heard = Date.now();
   let keepsAlive = false;
   const watchdog = setInterval(() => {
     if (keepsAlive && Date.now() - heard > SILENCE_MS) s.close();
   }, SILENCE_MS / 6);
-  setStatus("", "connecting…");
+  setStatus("", "connecting...");
 
   s.onopen = () => {
     opened = true;
@@ -263,12 +260,13 @@ function connect() {
     clearTimeout(rosterTimer);
     for (const p of pending.values()) { clearTimeout(p.timer); p.reject(new Error("connection lost")); }
     pending.clear();
-    // Opened, authenticated, and closed without a word: the token was refused.
+    // Opened, authenticated, and closed without a word: session or token was refused.
     if (opened && !ready) {
+      const wasSession = token === "__session__";
       saved.clear();
-      return askForToken("That token was not accepted.");
+      return askForToken(wasSession ? "" : "That device token was not accepted.");
     }
-    setStatus("bad", "offline — reconnecting");
+    setStatus("bad", "offline - reconnecting");
     retryTimer = setTimeout(connect, backoff);
     backoff = Math.min(backoff * 2, 30000);
   };
@@ -419,7 +417,7 @@ async function refreshRoster() {
   const chips = $("chips");
   chips.replaceChildren();
   for (const r of roster) {
-    if (r.agent === null || r.agent === undefined) continue;
+    if (r.agent === null || r.agent === undefined || !r.running) continue;
     const [kind, label] = stateOf(r);
     const chip = document.createElement("button");
     chip.type = "button";

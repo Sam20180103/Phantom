@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 774" width="1200" height="774" role="img" aria-label="Phantom System Functional Architecture">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#0d9488"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#d97706"/>
+    </marker>
+    <style>
+      text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1200" height="774" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+    <text x="24" y="34" font-size="18" font-weight="700" fill="#0f172a">Phantom System Functional Architecture</text>
+
+  <rect x="24" y="52" width="1152" height="74" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="38" y="76" font-size="13" font-weight="700" fill="#0f172a">Workspace Shell (src/app + Core Chrome)</text>
+  <rect x="42" y="82" width="1116" height="34" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.4"/>
+  <text x="600.0" y="104.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#0f172a">App  /  WorkspaceSurface  /  Tabs  /  Spaces  /  Header  /  StatusBar  /  CommandPalette  /  Shortcuts  /  Theme  /  Settings</text>
+
+  <rect x="24" y="140" width="1152" height="168" rx="10" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5"/>
+  <text x="38" y="164" font-size="13" font-weight="700" fill="#1d4ed8">Feature Modules (src/features/*)</text>
+  <rect x="38" y="174" width="152" height="120" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="114.0" y="195" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Terminal</text>
+  <text x="114.0" y="212" text-anchor="middle" font-size="10.8" fill="#475569">Ghostty WASM</text>
+  <text x="114.0" y="227" text-anchor="middle" font-size="10.8" fill="#475569">WebGPU / WebGL</text>
+  <text x="114.0" y="242" text-anchor="middle" font-size="10.8" fill="#475569">OSC 7/52/133</text>
+  <text x="114.0" y="257" text-anchor="middle" font-size="10.8" fill="#475569">Splits &amp; Reattach</text>
+  <text x="114.0" y="272" text-anchor="middle" font-size="10.8" fill="#475569">Mobile Modifiers</text>
+  <rect x="200" y="174" width="152" height="120" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="276.0" y="195" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Remote Desktop</text>
+  <text x="276.0" y="212" text-anchor="middle" font-size="10.8" fill="#475569">Lazy DesktopStack</text>
+  <text x="276.0" y="227" text-anchor="middle" font-size="10.8" fill="#475569">@novnc/novnc RFB</text>
+  <text x="276.0" y="242" text-anchor="middle" font-size="10.8" fill="#475569">/vnc/status probe</text>
+  <text x="276.0" y="257" text-anchor="middle" font-size="10.8" fill="#475569">OS Setup Guide</text>
+  <text x="276.0" y="272" text-anchor="middle" font-size="10.8" fill="#475569">Super/Cmd Keys</text>
+  <rect x="362" y="174" width="152" height="120" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="438.0" y="195" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Editor &amp; LSP</text>
+  <text x="438.0" y="212" text-anchor="middle" font-size="10.8" fill="#475569">CodeMirror 6 + Vim</text>
+  <text x="438.0" y="227" text-anchor="middle" font-size="10.8" fill="#475569">External Format</text>
+  <text x="438.0" y="242" text-anchor="middle" font-size="10.8" fill="#475569">AI Autocomplete</text>
+  <text x="438.0" y="257" text-anchor="middle" font-size="10.8" fill="#475569">OfficeFileCard</text>
+  <text x="438.0" y="272" text-anchor="middle" font-size="10.8" fill="#475569">Lazy LSP (cap 4)</text>
+  <rect x="524" y="174" width="152" height="120" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="600.0" y="195" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Explorer &amp; Preview</text>
+  <text x="600.0" y="212" text-anchor="middle" font-size="10.8" fill="#475569">File Tree &amp; Search</text>
+  <text x="600.0" y="227" text-anchor="middle" font-size="10.8" fill="#475569">Batch Copy/Move</text>
+  <text x="600.0" y="242" text-anchor="middle" font-size="10.8" fill="#475569">Upload/Download</text>
+  <text x="600.0" y="257" text-anchor="middle" font-size="10.8" fill="#475569">Markdown Preview</text>
+  <text x="600.0" y="272" text-anchor="middle" font-size="10.8" fill="#475569">Dev Preview</text>
+  <rect x="686" y="174" width="152" height="120" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="762.0" y="195" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Git &amp; History</text>
+  <text x="762.0" y="212" text-anchor="middle" font-size="10.8" fill="#475569">Status &amp; Stage</text>
+  <text x="762.0" y="227" text-anchor="middle" font-size="10.8" fill="#475569">Commit &amp; Diff</text>
+  <text x="762.0" y="242" text-anchor="middle" font-size="10.8" fill="#475569">Commit Graph</text>
+  <text x="762.0" y="257" text-anchor="middle" font-size="10.8" fill="#475569">Commit File Diff</text>
+  <text x="762.0" y="272" text-anchor="middle" font-size="10.8" fill="#475569">Scoped Snapshots</text>
+  <rect x="848" y="174" width="152" height="120" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="924.0" y="195" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Agents &amp; Room</text>
+  <text x="924.0" y="212" text-anchor="middle" font-size="10.8" fill="#475569">Agent Launcher</text>
+  <text x="924.0" y="227" text-anchor="middle" font-size="10.8" fill="#475569">OSC 777 Notify</text>
+  <text x="924.0" y="242" text-anchor="middle" font-size="10.8" fill="#475569">Room Timeline</text>
+  <text x="924.0" y="257" text-anchor="middle" font-size="10.8" fill="#475569">@mentions Queue</text>
+  <text x="924.0" y="272" text-anchor="middle" font-size="10.8" fill="#475569">Handoff &amp; Mesh</text>
+  <rect x="1010" y="174" width="152" height="120" rx="8" fill="#ffffff" stroke="#3b82f6" stroke-width="1.4"/>
+  <text x="1086.0" y="195" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">BYOK AI Panel</text>
+  <text x="1086.0" y="212" text-anchor="middle" font-size="10.8" fill="#475569">Vercel AI SDK v6</text>
+  <text x="1086.0" y="227" text-anchor="middle" font-size="10.8" fill="#475569">Multi-Provider</text>
+  <text x="1086.0" y="242" text-anchor="middle" font-size="10.8" fill="#475569">Tool Approval</text>
+  <text x="1086.0" y="257" text-anchor="middle" font-size="10.8" fill="#475569">ai-diff Review</text>
+  <text x="1086.0" y="272" text-anchor="middle" font-size="10.8" fill="#475569">Voice &amp; Context</text>
+
+  <rect x="24" y="322" width="1152" height="68" rx="10" fill="#eef2ff" stroke="#a5b4fc" stroke-width="1.5"/>
+  <text x="38" y="346" font-size="13" font-weight="700" fill="#4338ca">Frontend Bridge (src/bridge/*)</text>
+  <rect x="42" y="350" width="720" height="30" rx="8" fill="#ffffff" stroke="#6366f1" stroke-width="1.4"/>
+  <text x="402.0" y="370.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#0f172a">Browser Mode: WS Client (/ws JSON + Binary 0x01..0x04)  +  HTTP (/files, /blob, /vnc/status)  +  WSS (/ws/vnc)</text>
+  <rect x="780" y="350" width="378" height="30" rx="8" fill="#ffffff" stroke="#6366f1" stroke-width="1.4"/>
+  <text x="969.0" y="370.0" text-anchor="middle" font-size="12.5" font-weight="600" fill="#0f172a">Desktop Mode: Tauri invoke() IPC  +  terax-pty Native Stream</text>
+
+  <rect x="24" y="406" width="1152" height="108" rx="10" fill="#ecfeff" stroke="#67e8f9" stroke-width="1.5"/>
+  <text x="38" y="430" font-size="13" font-weight="700" fill="#0e7490">Host Runtime Adapters</text>
+  <rect x="42" y="440" width="720" height="62" rx="8" fill="#ffffff" stroke="#06b6d4" stroke-width="1.4"/>
+  <text x="402.0" y="461" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">crates/phantom-server (Headless Axum + Rustls Gateway)</text>
+  <text x="402.0" y="478" text-anchor="middle" font-size="10.8" fill="#475569">ws.rs | pty_stream.rs | rmux_pty.rs | vnc.rs | files.rs | blob.rs</text>
+  <text x="402.0" y="493" text-anchor="middle" font-size="10.8" fill="#475569">room/* (Hub/Peer/Client/Assistant) | agents.rs | orchestrator.rs | auth.rs | say.rs</text>
+  <rect x="780" y="440" width="378" height="62" rx="8" fill="#ffffff" stroke="#06b6d4" stroke-width="1.4"/>
+  <text x="969.0" y="461" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">src-tauri (Tauri 2 Native Desktop Host)</text>
+  <text x="969.0" y="478" text-anchor="middle" font-size="10.8" fill="#475569">Tauri Commands | terax-pty | OS Clipboard</text>
+  <text x="969.0" y="493" text-anchor="middle" font-size="10.8" fill="#475569">Native Window Controls | Updater | OS Keychain</text>
+
+  <rect x="24" y="530" width="1152" height="122" rx="10" fill="#f0fdf4" stroke="#86efac" stroke-width="1.5"/>
+  <text x="38" y="554" font-size="13" font-weight="700" fill="#15803d">Shared Domain Core (crates/phantom-core)</text>
+  <rect x="42" y="562" width="272" height="78" rx="8" fill="#ffffff" stroke="#22c55e" stroke-width="1.4"/>
+  <text x="178.0" y="583" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">PTY &amp; Stream Hub</text>
+  <text x="178.0" y="600" text-anchor="middle" font-size="10.8" fill="#475569">pty::stream (credit)</text>
+  <text x="178.0" y="615" text-anchor="middle" font-size="10.8" fill="#475569">agent_detect (OSC)</text>
+  <text x="178.0" y="630" text-anchor="middle" font-size="10.8" fill="#475569">shell_init (Unix/Win)</text>
+  <rect x="326" y="562" width="272" height="78" rx="8" fill="#ffffff" stroke="#22c55e" stroke-width="1.4"/>
+  <text x="462.0" y="583" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Filesystem Engine</text>
+  <text x="462.0" y="600" text-anchor="middle" font-size="10.8" fill="#475569">tree / file / mutate</text>
+  <text x="462.0" y="615" text-anchor="middle" font-size="10.8" fill="#475569">fs_copy (staged)</text>
+  <text x="462.0" y="630" text-anchor="middle" font-size="10.8" fill="#475569">FileIndexState &amp; watch</text>
+  <rect x="610" y="562" width="272" height="78" rx="8" fill="#ffffff" stroke="#22c55e" stroke-width="1.4"/>
+  <text x="746.0" y="583" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Git, Shell &amp; History</text>
+  <text x="746.0" y="600" text-anchor="middle" font-size="10.8" fill="#475569">git::commands</text>
+  <text x="746.0" y="615" text-anchor="middle" font-size="10.8" fill="#475569">oneshot / session / bg</text>
+  <text x="746.0" y="630" text-anchor="middle" font-size="10.8" fill="#475569">shell history index</text>
+  <rect x="894" y="562" width="272" height="78" rx="8" fill="#ffffff" stroke="#22c55e" stroke-width="1.4"/>
+  <text x="1030.0" y="583" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Security &amp; AI Net</text>
+  <text x="1030.0" y="600" text-anchor="middle" font-size="10.8" fill="#475569">net::stream SSRF proxy</text>
+  <text x="1030.0" y="615" text-anchor="middle" font-size="10.8" fill="#475569">WorkspaceRegistry</text>
+  <text x="1030.0" y="630" text-anchor="middle" font-size="10.8" fill="#475569">SecretsStore (0600)</text>
+
+  <rect x="24" y="668" width="1152" height="88" rx="10" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.5"/>
+  <text x="38" y="692" font-size="13" font-weight="700" fill="#b45309">OS Daemons, System Resources &amp; External Providers</text>
+  <rect x="42" y="698" width="216" height="46" rx="8" fill="#ffffff" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="150.0" y="719" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">rmux-daemon / PTY</text>
+  <text x="150.0" y="736" text-anchor="middle" font-size="10.8" fill="#475569">Persistent CLI sessions</text>
+  <rect x="269" y="698" width="216" height="46" rx="8" fill="#ffffff" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="377.0" y="719" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Loopback VNC Server</text>
+  <text x="377.0" y="736" text-anchor="middle" font-size="10.8" fill="#475569">wayvnc / x11vnc / macOS</text>
+  <rect x="496" y="698" width="216" height="46" rx="8" fill="#ffffff" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="604.0" y="719" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">LSP Servers (stdio)</text>
+  <text x="604.0" y="736" text-anchor="middle" font-size="10.8" fill="#475569">rust-analyzer / tsls / pyright</text>
+  <rect x="723" y="698" width="216" height="46" rx="8" fill="#ffffff" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="831.0" y="719" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">OS FS, Git &amp; TLS/CA</text>
+  <text x="831.0" y="736" text-anchor="middle" font-size="10.8" fill="#475569">Workspace &amp; certs</text>
+  <rect x="950" y="698" width="216" height="46" rx="8" fill="#ffffff" stroke="#f59e0b" stroke-width="1.4"/>
+  <text x="1058.0" y="719" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">Cloud / Local LLMs</text>
+  <text x="1058.0" y="736" text-anchor="middle" font-size="10.8" fill="#475569">OpenAI / Claude / Ollama</text>
+  <line x1="180" y1="308" x2="180" y2="322" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="400" y1="308" x2="400" y2="322" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="620" y1="308" x2="620" y2="322" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="960" y1="308" x2="960" y2="322" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="402" y1="380" x2="402" y2="440" stroke="#0e7490" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="969" y1="380" x2="969" y2="440" stroke="#0e7490" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="402" y1="502" x2="402" y2="530" stroke="#15803d" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="969" y1="502" x2="969" y2="530" stroke="#15803d" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="150" y1="652" x2="150" y2="668" stroke="#b45309" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="380" y1="652" x2="380" y2="668" stroke="#b45309" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="600" y1="652" x2="600" y2="668" stroke="#b45309" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="820" y1="652" x2="820" y2="668" stroke="#b45309" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <line x1="1050" y1="652" x2="1050" y2="668" stroke="#b45309" stroke-width="1.6" marker-end="url(#arrow)"/>
+</svg>

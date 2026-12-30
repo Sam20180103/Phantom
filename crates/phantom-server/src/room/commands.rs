@@ -1,14 +1,11 @@
-//! The room's `invoke` surface: post, history, roster.
-//!
-//! Async because the roster lists rmux sessions, so it hangs off the same
-//! dispatch step as the other rmux-backed commands rather than the blocking one.
-//! Posting itself never waits on delivery — see [`peer::fanout`].
+//! The room's `invoke` surface: post, history, roster, peek.
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::credentials::CredentialsStore;
 use super::{peer, Participant, Ref};
-use crate::session::Connection;
+use crate::runtime::session::Connection;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,7 +13,6 @@ struct PostArgs {
     text: String,
     #[serde(default)]
     refs: Vec<Ref>,
-    /// Text to keep as files here and reference — see [`super::attach`].
     #[serde(default)]
     attach: Vec<super::attach::Attachment>,
 }
@@ -26,12 +22,15 @@ struct PostArgs {
 struct HistoryArgs {
     #[serde(default)]
     since: Option<u64>,
+    #[serde(default)]
+    before: Option<u64>,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PeekArgs {
-    /// `agent` or `peer/agent`.
     target: String,
 }
 
@@ -44,34 +43,36 @@ struct RosterArgs {
 }
 
 impl Connection {
-    pub async fn dispatch_room(&self, cmd: &str, args: Value) -> Option<Result<Value, String>> {
+    pub async fn dispatch_room(
+        &self,
+        cmd: &str,
+        args: Value,
+        username: Option<&str>,
+    ) -> Option<Result<Value, String>> {
         Some(match cmd {
-            // A browser post is always from the human at this server.
             "room_post" => match parse::<PostArgs>(args) {
-                Ok(a) => self.room_post(a),
+                Ok(a) => self.room_post(a, username),
                 Err(e) => Err(e),
             },
-            // Backfill after a reconnect: the client passes the last seq it saw.
             "room_history" => match parse::<HistoryArgs>(args) {
-                Ok(a) => Ok(serde_json::json!({
-                    "room": self.rooms.title(),
-                    "localPeer": self.rooms.local_peer,
-                    "epoch": self.rooms.epoch(),
-                    "messages": self.rooms.history(a.since),
-                })),
+                Ok(a) => {
+                    let (messages, has_more) = self.rooms.history_page(a.since, a.before, a.limit);
+                    Ok(serde_json::json!({
+                        "room": self.rooms.title(),
+                        "localPeer": self.rooms.local_peer(),
+                        "epoch": self.rooms.epoch(),
+                        "messages": messages,
+                        "hasMore": has_more,
+                    }))
+                }
                 Err(e) => Err(e),
             },
-            // Who can be mentioned. Today that is this server's configured
-            // agents plus its human; peers add to it in the cross-machine step.
             "room_roster" => match parse::<RosterArgs>(args) {
                 Ok(a) => self.room_roster(a.cwd, a.workspace).await,
                 Err(e) => Err(e),
             },
-            // A look at an agent's screen. Logged in to this machine, its own
-            // agents are an open terminal away anyway, so no `room.peek` here;
-            // another machine's decide for themselves.
             "room_peek" => match parse::<PeekArgs>(args) {
-                Ok(a) => match super::parse_target(&a.target, &self.rooms.local_peer) {
+                Ok(a) => match super::parse_target(&a.target, &self.rooms.local_peer()) {
                     Some((peer, agent)) => peer::peek(&self.app, &peer, &agent, true)
                         .await
                         .map(Value::String),
@@ -83,14 +84,22 @@ impl Connection {
         })
     }
 
-    fn room_post(&self, a: PostArgs) -> Result<Value, String> {
+    fn room_post(&self, a: PostArgs, username: Option<&str>) -> Result<Value, String> {
         let workspace = self.app.config.room.workspace.as_deref();
+        let local_peer = self.rooms.local_peer();
         let mut refs = a.refs;
-        refs.extend(super::attach::store(workspace, &self.rooms.local_peer, a.attach)?);
-        let from = Participant::human(&self.rooms.local_peer);
-        // `None` means this server is a peer: the post went to the hub, and
-        // the authoritative copy arrives as a broadcast.
-        match self.rooms.post(from, a.text, refs).map_err(|e| e.to_string())? {
+        refs.extend(super::attach::store(workspace, &local_peer, a.attach)?);
+        let speaker = username
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&local_peer);
+        let from = Participant::human(speaker);
+        let online = self.app.online_room_agents();
+        match self
+            .rooms
+            .post_with_online(from, a.text, refs, &online)
+            .map_err(|e| e.to_string())?
+        {
             Some(msg) => {
                 peer::fanout(&self.app, &msg);
                 Ok(serde_json::json!(msg))
@@ -104,57 +113,58 @@ impl Connection {
         cwd: String,
         workspace: Option<phantom_core::workspace::WorkspaceEnv>,
     ) -> Result<Value, String> {
-        // The browser knows which folder is open, so it says; a remote client
-        // has no cwd and falls back to the configured workspace instead.
         let mut agents = match self.agent_list(cwd, workspace).await? {
             Value::Array(agents) => agents,
             _ => Vec::new(),
         };
-        // The built-in assistant has no session, but it can always be asked.
         if let Some(a) = &self.app.config.room.assistant {
-            agents.insert(0, serde_json::json!({
-                "name": a.name,
-                "role": "assistant",
-                "running": true,
-                "state": self.rooms.assistant_state(),
-            }));
+            agents.insert(
+                0,
+                serde_json::json!({
+                    "name": a.name,
+                    "role": "assistant",
+                    "running": true,
+                    "state": self.rooms.assistant_state(),
+                }),
+            );
         }
-        Ok(roster_entries(&self.rooms, &self.app.agents, &agents))
+        Ok(roster_entries_with_credentials(
+            &self.rooms,
+            &self.app.agents,
+            &agents,
+            Some(&self.app.credentials),
+        ))
     }
 }
 
-/// Builds the roster the UI offers for `@` completion: this server's human,
-/// its configured agents, and every agent its peers have announced.
-///
-/// Shared so the browser and a remote client can never be offered different
-/// sets of people to address.
-///
-/// `state` is what each agent's hooks last reported, so whoever is about to
-/// hand one work can see whether it is busy, waiting on a person, or no longer
-/// running its CLI at all.
-pub(crate) fn roster_entries(
+/// Builds the roster the UI offers for `@` completion.
+pub(crate) fn roster_entries_with_credentials(
     rooms: &super::Rooms,
-    tracker: &crate::rmux_pty::AgentTracker,
+    tracker: &crate::runtime::rmux_pty::AgentTracker,
     local_agents: &[Value],
+    credentials: Option<&CredentialsStore>,
 ) -> Value {
-    let peer = &rooms.local_peer;
+    let peer = rooms.local_peer();
     let mut entries = vec![serde_json::json!({
-        "id": Participant::human(peer).display(),
+        "id": Participant::human(&peer).display(),
         "peer": peer,
         "agent": Value::Null,
         "role": "human",
         "running": true,
     })];
+    let mut seen_ids = std::collections::HashSet::new();
+    seen_ids.insert(Participant::human(&peer).display());
+
     for a in local_agents {
         let name = a.get("name").and_then(Value::as_str).unwrap_or_default();
+        let id = Participant::agent(&peer, name).display();
+        seen_ids.insert(id.clone());
         entries.push(serde_json::json!({
-            "id": Participant::agent(peer, name).display(),
+            "id": id,
             "peer": peer,
             "agent": name,
             "role": a.get("role").cloned().unwrap_or(Value::Null),
             "running": a.get("running").cloned().unwrap_or(Value::Bool(false)),
-            // Whatever the entry already says — the assistant reports its
-            // own — else what the agent's hooks last said.
             "state": a
                 .get("state")
                 .filter(|s| !s.is_null())
@@ -162,17 +172,46 @@ pub(crate) fn roster_entries(
                 .unwrap_or_else(|| tracker.state(&format!("phantom-agent-{name}")).into()),
         }));
     }
-    // Peers announce their own rosters; a mention of `b/agy` is routed by the
-    // hub, so the UI has to be able to offer it.
+    if let Some(creds) = credentials {
+        for eph in creds.list_ephemeral_agents() {
+            if seen_ids.insert(eph.agent_id.clone()) {
+                entries.push(serde_json::json!({
+                    "id": eph.agent_id,
+                    "peer": eph.owner,
+                    "agent": eph.name,
+                    "role": "managed",
+                    "running": true,
+                    "state": tracker.state(&eph.session_id),
+                }));
+            }
+        }
+        if let Ok(registered) = creds.list_active_registered_agents() {
+            for reg in registered {
+                if seen_ids.insert(reg.agent_id.clone()) {
+                    entries.push(serde_json::json!({
+                        "id": reg.agent_id,
+                        "peer": reg.owner,
+                        "agent": reg.name,
+                        "role": reg.role,
+                        "running": true,
+                        "state": Value::Null,
+                    }));
+                }
+            }
+        }
+    }
     for (peer_name, a) in rooms.remote_agents() {
-        entries.push(serde_json::json!({
-            "id": Participant::agent(&peer_name, &a.name).display(),
-            "peer": peer_name,
-            "agent": a.name,
-            "role": a.role,
-            "running": a.running,
-            "state": a.state,
-        }));
+        let id = Participant::agent(&peer_name, &a.name).display();
+        if seen_ids.insert(id.clone()) {
+            entries.push(serde_json::json!({
+                "id": id,
+                "peer": peer_name,
+                "agent": a.name,
+                "role": a.role,
+                "running": a.running,
+                "state": a.state,
+            }));
+        }
     }
     Value::Array(entries)
 }
