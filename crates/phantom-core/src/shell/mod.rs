@@ -307,7 +307,7 @@ pub(crate) fn build_oneshot_command(
     }
     #[cfg(windows)]
     {
-        let shell = phantom_core::pty::shell_init::windows_shell_path();
+        let shell = crate::pty::shell_init::windows_shell_path();
         let mut cmd = Command::new(&shell);
         let is_cmd = shell
             .file_name()
